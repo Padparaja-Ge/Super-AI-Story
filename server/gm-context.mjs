@@ -14,9 +14,13 @@ export function gameCheckContract(game,posts=[]){
  const names=new Map(game.actors.map(a=>[a.id,a.name])),ids=new Set(posts.map(m=>m.id));
  const unique=new Map([...(game.eventArchive||[]),...(game.log||[])].map(e=>[e.id,e]));
  const narrated=new Set(game.narratedEventIds||[]);
+ const challengesByAction=new Map([...(game.challengeArchive||[]),...(game.challenges||[])].filter(c=>c.actionId).map(c=>[c.actionId,c]));
  const outcomes=[...unique.values()].filter(e=>e.round===game.round&&!narrated.has(e.id)&&['check','attack','grapple','escape'].includes(e.calculation?.kind)).map(e=>{
   const c=e.calculation;
-  return {eventId:e.id,actor:names.get(c.actorId),target:names.get(c.targetId),...c,
+  const challenge=challengesByAction.get(c.actionId);
+  const inferredPlayer=c.kind==='check'&&challenge?.requestedTargetId===''&&game.actors.some(a=>a.player&&a.id===c.targetId);
+  const targetId=inferredPlayer?'':c.targetId;
+  return {eventId:e.id,actor:names.get(c.actorId),...c,targetId,target:names.get(targetId),
    applicable:c.kind!=='check'||!c.unbound&&(c.messageId?ids.has(c.messageId):!!c.intent)};
  });
  const {challenges,difficulties}=checkContext(game);
@@ -26,5 +30,5 @@ export function gameCheckContract(game,posts=[]){
 export function checkNarrationInstruction(game,posts=[]){
  const contract=gameCheckContract(game,posts);
  return '[SAS_CHECK_OUTCOMES] '+JSON.stringify(contract.outcomes)+'\n[SAS_PENDING_CHECKS] '+JSON.stringify(contract.pending)+'\n'+
- 'Итог проверки определён движком, а не красотой поста. Отыграй success как достижение ТОЛЬКО указанного намерения, failure как его неудачу; margin задаёт степень, небольшой недобор — обычная неудача без катастрофы. critical=failure — серьёзная неудача, critical=success — исключительный успех. impossible остаётся невозможным даже при натуральной 20. Это метаданные для тебя: НЕ произноси в повествовании или репликах NPC слова critical, margin, проверка, критический успех/провал и результаты кубиков. Передай исход поведением NPC и наблюдаемым результатом. Для одной проверки достаточно одного-двух коротких абзацев о её последствиях. Любые новые решения, реплики и движения героя оставь игроку. Нельзя менять урон, HP, предметы или задевать союзника художественным текстом. При успешном торге NPC соглашается на запрошенную цену без встречной услуги или новых условий. Покупку, передачу вещи или денег и сдачу игрок решает отдельно. Обыгрывай торг по уже известным свойствам товара: не добавляй ему зачарование, редкость и другие свойства. Провал торга оставляет исходную цену. Не предлагай запрошенную цену даже со встречным условием. Аналогично успех другого действия не означает автоматически согласие на его следующий этап. Не назначай новых бросков для уже решённой попытки. applicable=false и свободные кубики не решают другие действия. Инициатива определяет только очередь. Нерешённую сложную попытку не объявляй успешной: оставь её открытой и предложи подготовить соответствующую проверку. Старые итоги не применяй повторно к новому намерению.';
+ 'Отыграй каждый applicable=true: success достигает только заявленного, failure описывает неудачу. margin задаёт силу последствий; при социальном успехе с запасом 5+ цель явно идёт навстречу. critical отмечает крайний исход, impossible не преодолевается. Эти метки и числа бросков остаются за кадром. Отрази неуместный способ реакцией NPC, сохраняя итог. При успешном торге NPC уступает сразу, без нового условия. Если дана только исходная цена, не выдумывай встречную цену героя. Провал оставляет прежнюю цену. Торг не проводит оплату и передачу вещи. Не выдумывай свойства вещей, изменения ресурсов или повторные броски. Свободный кубик и инициатива не решают сюжет; нерешённая попытка остаётся открытой.';
 }

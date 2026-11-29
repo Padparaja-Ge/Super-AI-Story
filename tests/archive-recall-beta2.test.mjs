@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {archiveLookupReply} from '../server/archive-evidence.mjs';
 import {recallArchive} from '../server/archive-recall.mjs';
 import {recallChatArchive} from '../server/chat-archive.mjs';
 import {createRoomMemory,roomChat} from '../server/room-memory.mjs';
@@ -153,9 +154,62 @@ test('D&D Beta 2 does not revive an older location when the latest evidence remo
  const unproven=await recall();
  assert.equal(unproven.report.archiveRecall.evidence,'found');
  assert.deepEqual(unproven.report.sourceExcerpts.map(item=>item.messageId),['chest']);
+ messages.find(m=>m.id==='removed').content='Янтарный компас забрали из-под лестницы. Его новое место неизвестно.';
+ assert.equal((await recall()).report.archiveRecall.evidence,'unknown');
+ messages.find(m=>m.id==='removed').content='Лира не забрала янтарный компас из сундука.';
+ assert.deepEqual((await recall()).report.sourceExcerpts.map(item=>item.messageId),['chest']);
  messages.find(m=>m.id==='removed').content='Янтарный компас теперь не лежит в сундуке.';
  messages.splice(-1,0,post('found-again','assistant','Лира нашла янтарный компас во дворе.'));
  const rediscovered=await recall();
  assert.equal(rediscovered.report.archiveRecall.evidence,'found');
  assert.deepEqual(rediscovered.report.sourceExcerpts.map(item=>item.messageId),['found-again']);
+});
+
+test('Standalone Beta 2 questions use exact proof and decline mixed actions or canon lookups',()=>{
+ const quote={evidenceStatus:'narration',text:found};
+ const report=(intent,evidence,sourceExcerpts=[])=>({report:{archiveRecall:{version:2,intent,evidence},sourceExcerpts}});
+ const question={personaName:'Лира',content:'Лира: '+location+' Ответь одним коротким предложением по сведениям кампании.'};
+ assert.match(archiveLookupReply([question],report('location','found',[quote])),/кедровом сундуке|в сундуке/);
+ assert.match(archiveLookupReply([question],report('location','conflict')),/не подтверждено/);
+ assert.match(archiveLookupReply([{content:'Кто перенёс янтарный компас?'}],report('mover','unknown')),/неизвестно/);
+ assert.equal(archiveLookupReply([{content:location+' Я иду к воротам.'}],report('location','found',[quote])),'');
+ assert.equal(archiveLookupReply([question,{content:'Я иду к воротам.'}],report('location','found',[quote])),'');
+ assert.equal(archiveLookupReply([{content:'Где Храм Мелитэле?'}],report(undefined,'found')),'');
+});
+test('A world hook or manual reference cannot prove who moved an object in Beta 2',async()=>{
+ const scenario=source('hook','Марк перенёс янтарный компас на башню.',{kind:'lore',origin:'scenario'});
+ const result=await recallArchive({scope,version:2,query:'Кто перенёс янтарный компас?',documents:[scenario],embed:()=>assert.fail('Unverified statement reached the encoder')});
+ assert.equal(result.report.evidence,'unknown');assert.deepEqual(result.results,[]);
+});
+
+test('A direct world geography lookup can quote the built-in reference title without inventing another location',()=>{
+ const query=[{content:'Где находится Храм Мелитэле?'}],m={kind:'lore',type:'location',origin:'reference',evidenceStatus:'reference',name:'Храм Мелитэле в Элландере'};
+ const recalled={report:{archiveRecall:{version:2,evidence:'found'}},retrieval:{gameRagResults:[{chunk:{metadata:m}}]}};
+ assert.match(archiveLookupReply(query,recalled),/Храм Мелитэле в Элландере/);
+ m.origin='scenario';
+ assert.equal(archiveLookupReply(query,recalled),'');
+});
+
+test('D&D retrieves old choices in Classic, Beta 1 and Beta 2 without upgrading choices into outcomes in Beta 2',async()=>{
+ const reply=post('my-reply','user','[Решено] Предлагаю сначала показать печать архива.',{userId:'host',personaName:'Лира',
+  dialogue:{type:'reply',to:'Орен',prompt:'Что ты предлагаешь взамен подсказки о старом архиве?',choice:'custom'}});
+ const newer=Array.from({length:5},(_,index)=>post('filler-'+index,'assistant','У костра звякнули чьи-то доспехи.'));
+ const messages=[reply,post('reply-follow-up','assistant','Орен кивнул и ждал ответа.'),...newer,post('now','user','Ищу бармена.',{userId:'host'})]
+  .map((message,index)=>({...message,createdAt:new Date(index*1000).toISOString()}));
+ const room={id:'dialogue-archive',mode:'dnd',scene:{location:'Таверна'},messages,
+  memory:[],memorySettings:{...settings,memoryMode:'hybrid'},tactical:{round:4,actors:[{id:'host',name:'Лира',player:true}]}};
+ const roomState={...state,multiplayer:room},memory=createRoomMemory({getState:()=>roomState,embeddings});
+ const read=focusQuery=>memory.recall(roomState,roomChat(room),undefined,{focusQuery});
+ const result=await read('Что Лира предложила Орену взамен подсказки об архиве?');
+ assert.equal(result.report.archiveRecall.version,2);
+ const source=result.report.sourceExcerpts.find(chunk=>chunk.messageId==='dialogue-my-reply');
+ assert.equal(source?.evidenceStatus,'decision');
+ assert.match(source.text,/Предлагаю сначала показать печать архива/u);
+ for(const archiveMemory of [false,true]){
+  const olderRoom={...room,memorySettings:{...room.memorySettings,archiveMemory,archiveMemoryVersion:1}};
+  const earlier=await memory.recall({...roomState,multiplayer:olderRoom},roomChat(olderRoom),undefined,{focusQuery:'Лира предлагает показать печать старого архива'});
+  assert.ok(earlier.retrieval.gameRagResults.some(({chunk})=>chunk.metadata.messageId==='dialogue-my-reply'&&chunk.content.includes('Предлагаю сначала показать печать архива')),archiveMemory?'Beta 1':'Classic');
+ }
+ const location=await read('Где лежит печать архива?');
+ assert.ok(location.report.sourceExcerpts.every(chunk=>chunk.evidenceStatus!=='decision'));
 });

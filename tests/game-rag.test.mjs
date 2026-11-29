@@ -6,6 +6,7 @@ import {semanticChunkLorebook} from '../server/rag/chunking.mjs';
 import {hybridSearch} from '../server/rag/search.mjs';
 import {createRoomMemory,roomChat,roundMessages,sourceDocuments} from '../server/room-memory.mjs';
 import {validMemory} from '../server/memory.mjs';
+import {dndWorldTemplates,makeDndWorldBook} from '../shared/dnd-worlds.mjs';
 
 const fingerprint=m=>crypto.createHash('sha256').update(m.role+'\n'+m.content).digest('hex');
 const when=i=>new Date(Date.UTC(2026,9,23,10,0,i)).toISOString();
@@ -154,4 +155,46 @@ test('Extractive summaries reject source edits or abort before saving any derive
  const service=createRoomMemory({getState:()=>structuredClone(f.state),saveState:s=>Object.assign(f.state,s),getSecret:()=>'',completion:()=>{throw Error('No model');}});
  await assert.rejects(service.summarize('ours',{signal:AbortSignal.abort()}),error=>error.name==='AbortError');assert.equal(f.state.multiplayer.memory.length,0);
  await assert.rejects(service.summarize('ours',{onProgress:()=>{f.state.multiplayer.messages.find(m=>m.id==='past-0').content='Изменённый источник';}}),/изменились/);assert.equal(f.state.multiplayer.memory.length,0);
+});
+
+const presetQueries={
+ 'secret-city':{suffix:'sealed-ledger',alias:'sealed ledger',unique:'подлинной накладной'},
+ witcher:{suffix:'temple',alias:'nenneke',unique:'Храм и его служительницы'},
+ edgerunners:{suffix:'maine',alias:'maine',unique:'Мэйн отвечает за команду'},
+ aincrad:{suffix:'klein',alias:'furinkazan',unique:'Кляйн держится своей группы'},
+ vinland:{suffix:'ransom-log',alias:'ransom list',unique:'Перевозчик получил список'},
+ jujutsu:{suffix:'ijichi',alias:'ijichi',unique:'Идзити помогает с логистикой'},
+ frieren:{suffix:'flooded-cache',alias:'flooded cache',unique:'В размытой стене лежит предмет'},
+};
+for(const world of dndWorldTemplates)test('D&D lorebook retrieves matching content by alias and by vector in '+world.id,async()=>{
+ const spec=presetQueries[world.id],book=makeDndWorldBook(world.id),id=book.id+'-'+spec.suffix;
+ const f=fixture({memoryMode:'off',vectorMemory:false});
+ const current=f.room.messages.find(m=>m.id==='current');
+ f.state.lorebooks=dndWorldTemplates.map(({id})=>makeDndWorldBook(id));f.room.lorebookIds=[book.id];
+ assert.equal(book.entries.length,world.entryCount);assert.ok(book.entries.every(e=>e.content&&e.keys.length&&e.type));
+ current.content=spec.alias;
+ const lexical=await rag().recall(f.state,f.chat());
+ assert.ok(lexical.report.sources.some(s=>s.entryId===id&&s.keywordScore>0));
+ assert.ok(lexical.report.sources.every(s=>s.bookId===book.id));
+ current.content='Нужна дополнительная справка об этой сцене.';
+ f.room.memorySettings.vectorMemory=true;
+ let encodedCalls=0;
+ const service=rag({vectors:async(_state,texts)=>{
+  encodedCalls++;
+  assert.ok(texts.slice(1).some(text=>text.includes(spec.unique)));
+  return texts.map((text,index)=>index===0||text.includes(spec.unique)?[1,0]:[0,1]);
+ }});
+ const vectors=await service.recall(f.state,f.chat());
+ assert.equal(encodedCalls,1);assert.ok(vectors.report.sources.some(s=>s.entryId===id&&s.vectorScore>.9));
+ assert.ok(vectors.report.sources.every(s=>s.bookId===book.id&&s.scope==='room:ours'));
+
+ current.content=spec.alias;Object.assign(f.room.memorySettings,{memoryMode:'hybrid',archiveMemory:true,archiveMemoryVersion:2});
+ let vectorStage=0;
+ const archive=await rag({vectors:async(_state,texts)=>{
+  vectorStage++;
+  return texts.map((text,index)=>index===0||text.includes(spec.unique)?[1,0]:[0,1]);
+ }}).recall(f.state,f.chat());
+ assert.ok(archive.report.sources.some(s=>s.entryId===id&&s.keywordScore>0));
+ assert.ok(archive.report.sources.filter(s=>s.kind==='lore').every(s=>s.bookId===book.id));
+ assert.ok(vectorStage>0);
 });

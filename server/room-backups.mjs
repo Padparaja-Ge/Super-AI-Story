@@ -33,6 +33,11 @@ export function validateCampaignBundle(input){
   if(['dnd','custom'].includes(room.mode)){
     const g=room.tactical;if(!g||g.version!==2||!Array.isArray(g.actors)||g.actors.length>200||!Array.isArray(g.log||[]))throw new Error('Некорректный игровой стол кампании.');
     for(const a of g.actors)if(!a||typeof a.id!=='string'||!Number.isFinite(a.hp)||!Number.isFinite(a.maxHp)||a.maxHp<1||a.hp<0||a.hp>a.maxHp)throw new Error('Некорректные ресурсы участника кампании.');
+    if(room.dialogueOffers!==undefined){
+      const validOptions=options=>options===undefined||options&&typeof options==='object'&&!Array.isArray(options)&&Object.entries(options).every(([key,text])=>['accept','decline','neutral'].includes(key)&&typeof text==='string'&&text.length<=180);
+      const offers=room.dialogueOffers;
+      if(!Array.isArray(offers)||offers.length>64||offers.some(o=>!o||typeof o.id!=='string'||typeof o.targetId!=='string'||typeof o.prompt!=='string'||!o.prompt.trim()||o.prompt.length>500||!validOptions(o.options)||!Number.isInteger(o.round)||o.round<1||o.priceGold!==undefined&&(!Number.isSafeInteger(o.priceGold)||o.priceGold<0||o.priceGold>999999)))throw new Error('Некорректные предложения диалога в копии кампании.');
+    }
     if(g.map){const m=g.map;if(!Number.isInteger(m.width)||!Number.isInteger(m.height)||m.width<1||m.width>100||m.height<1||m.height>100||!Array.isArray(m.tiles)||m.tiles.length!==m.width*m.height||!Array.isArray(m.start))throw new Error('Некорректная карта кампании.');}
   }
   if(clean.lorebooks&&!Array.isArray(clean.lorebooks))throw new Error('Некорректные книги кампании.');
@@ -50,6 +55,7 @@ export function restoreCampaign(state,input){
   if(cast.some(character=>!character))throw new Error('В копии отсутствуют карточки персонажей большой комнаты.');
   for(const original of bundle.lorebooks||[]){const book={...original,id:crypto.randomUUID()};bookIds.set(original.id,book.id);state.lorebooks.push(book);}
   room.lorebookIds=(room.lorebookIds||[]).map(id=>bookIds.get(id)).filter(Boolean);room.rulebookIds=(room.rulebookIds||[]).map(id=>bookIds.get(id)).filter(Boolean);
+  if(room.worldTemplateId){room.worldBookId=bookIds.get(room.worldBookId||'sas-dnd-world-'+room.worldTemplateId)||'';if(!room.worldBookId)delete room.worldTemplateId;}
   if(room.mode==='bigroom'){
     const characterIds=new Map();
     for(const original of cast){

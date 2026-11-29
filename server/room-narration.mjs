@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {emptyScene} from '../shared/defaults.mjs';
 import {normalizeGmSettings} from '../shared/gm-profile.mjs';
 import {messageTokens} from './prompt.mjs';
 import {countCompletionTokens} from './llm.mjs';
@@ -6,7 +8,11 @@ import {calculateTokenBudget} from './rag/tokens.mjs';
 
 export const continuationInstruction='ДОПИСЫВАНИЕ НЕЗАВЕРШЁННОГО ОТВЕТА ВЕДУЩЕГО. Продолжи ровно с места обрыва последнего текста: если оборвана фраза, сначала закончи её. Не повторяй уже написанное, не начинай новый ход, не меняй уже рассчитанные действия, позиции и ресурсы. Заверши повествование этого раунда и оставь следующие решения игрокам. Выдай только недостающий художественный текст и реплики NPC.';
 const hash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const canonicalActor=({online,avatar,...actor})=>actor;
+function canonicalActor({online,avatar,...actor},includeTurnAvailability){
+  if(!includeTurnAvailability)delete actor.turnUnavailable;
+  return actor;
+}
+const hasTurnAvailability=room=>room.tactical?.actors?.some(actor=>Object.hasOwn(actor,'turnUnavailable'));
 const canonicalPersona=({avatar,...persona})=>persona;
 const canonicalMap=map=>{if(!map)return map;const {imageId,...geometry}=map;return geometry;};
 export const narrationFormatInstruction='Выдавай только художественное повествование и реплики NPC. Используй имена игровых персонажей. Не печатай служебные заголовки «Раунд N · Рассказчик», объявления «Раунд завершён», «Конец раунда», имена ролей, этапы генерации или таблицы расчётов: они уже показаны интерфейсом. Начинай сразу с событий сцены и заканчивай репликой NPC или художественным описанием.';
@@ -17,24 +23,50 @@ export function cleanNarration(text){
 export function publicRegeneration(room,state){
  const record=room.lastNarration,last=room.messages?.filter(m=>m.kind!=='image').at(-1);
  if(!record||last?.id!==record.messageId||last.role!=='assistant'||last.interrupted||room.narration)return undefined;
- return {messageId:record.messageId,canRegenerate:record.contextHash===narrationContextHash(room,record.messageId)&&record.referencesHash===narrationReferencesHash(state,room)};
+ return {messageId:record.messageId,canRegenerate:savedContextMatches(room,record)&&record.referencesHash===narrationReferencesHash(state,room)};
 }
-export function narrationContextHash(room,messageId){
+export function narrationContextHash(room,messageId,{includeTurnAvailability=false}={}){
   const settings=normalizeGmSettings(room.gmSettings);
   const hasCustomSettings=settings.profile!=='standard'||settings.deathPolicy!=='classic';
   return hash({id:room.id,mode:room.mode,...(hasCustomSettings?{gmSettings:settings}:{}),...(room.campaign?{campaign:room.campaign}:{}),scene:room.scene,storybook:room.storybook,lorebookIds:room.lorebookIds,rulebookIds:room.rulebookIds,personas:Object.fromEntries(Object.entries(room.personas||{}).map(([id,p])=>[id,canonicalPersona(p)])),
     messages:(room.messages||[]).filter(m=>m.id!==messageId&&m.kind!=='image').map(m=>({id:m.id,content:m.content,role:m.role})),
-    game:room.tactical&&{order:room.tactical.order,turn:room.tactical.turn,initiativeScores:room.tactical.initiativeScores,initiativeTies:room.tactical.initiativeTies,gmPendingNext:room.tactical.gmPendingNext,round:room.tactical.round,phase:room.tactical.phase,inCombat:room.tactical.inCombat,log:room.tactical.log,gmProcessed:room.tactical.gmProcessed,challenges:room.tactical.challenges,checkSubjects:room.tactical.checkSubjects,narratedEventIds:room.tactical.narratedEventIds,actors:(room.tactical.actors||[]).map(canonicalActor),rules:room.tactical.rules,map:canonicalMap(room.tactical.map)}});
+    game:room.tactical&&{order:room.tactical.order,turn:room.tactical.turn,initiativeScores:room.tactical.initiativeScores,initiativeTies:room.tactical.initiativeTies,gmPendingNext:room.tactical.gmPendingNext,round:room.tactical.round,phase:room.tactical.phase,inCombat:room.tactical.inCombat,log:room.tactical.log,gmProcessed:room.tactical.gmProcessed,challenges:room.tactical.challenges,checkSubjects:room.tactical.checkSubjects,narratedEventIds:room.tactical.narratedEventIds,actors:(room.tactical.actors||[]).map(actor=>canonicalActor(actor,includeTurnAvailability)),rules:room.tactical.rules,map:canonicalMap(room.tactical.map)}});
 }
 export function narrationReferencesHash(state,room){
   const ids=new Set([...(room.lorebookIds||[]),...(room.rulebookIds||[])]),chat=state.chats?.find(c=>c.id===room.chatId);
   return hash({books:(state.lorebooks||[]).filter(b=>ids.has(b.id)),character:room.mode==='roleplay'?state.characters?.find(c=>c.id===chat?.characterId):undefined});
 }
-export function publicNarration(room,state){
+export function publicNarration(room,state,{includeError=true}={}){
   const n=room.narration,message=room.messages?.find(m=>m.id===n?.messageId)||(n?.structuredActionRecorded?{id:n.messageId}:undefined);
   if(!n||!message){const last=room.messages?.filter(m=>m.kind!=='image').at(-1);if(last?.role==='assistant'&&last.interrupted)return {messageId:last.id,status:'incomplete',reason:'network',canContinue:true,legacy:true,error:'',automaticContinuations:0};return undefined;}
   const incomplete=['writing','incomplete'].includes(n.status);
-  return {messageId:n.messageId,status:n.status==='writing'?'incomplete':n.status,reason:n.reason||'network',canContinue:incomplete&&n.contextHash===narrationContextHash(room,n.messageId)&&(!state||!n.referencesHash||n.referencesHash===narrationReferencesHash(state,room)),error:n.error||'',automaticContinuations:n.automaticContinuations||0,legacy:false};
+  return {messageId:n.messageId,status:n.status==='writing'?'incomplete':n.status,reason:n.reason||'network',canContinue:incomplete&&narrationSnapshotMatches(room,state,n),error:includeError?n.error||'':'',automaticContinuations:n.automaticContinuations||0,legacy:false};
+}
+function savedContextMatches(room,record){
+  if(record.contextHash===narrationContextHash(room,record.messageId))return true;
+  return Boolean(hasTurnAvailability(room)&&record.contextHash===narrationContextHash(room,record.messageId,{includeTurnAvailability:true}));
+}
+
+function draftContextMatches(room,record){
+  if(savedContextMatches(room,record))return true;
+  // Older builds added default scene fields on opening a draft. Recover that
+  // exact snapshot without accepting an edit to the scene or to the game.
+  return Boolean(record.sceneBefore&&isDeepStrictEqual({...emptyScene(),...room.scene},{...emptyScene(),...record.sceneBefore})&&
+    savedContextMatches({...room,scene:record.sceneBefore},record));
+}
+
+export function narrationSnapshotMatches(room,state,record){
+  if(state&&record.referencesHash&&record.referencesHash!==narrationReferencesHash(state,room))return false;
+  return draftContextMatches(room,record);
+}
+
+export function updateSavedNarrationContext(room){
+  // Older snapshots included permission to take a future turn. Migrate only
+  // matching snapshots before guest moderation or reconnect can change it.
+  if(!hasTurnAvailability(room))return;
+  const draft=room.narration,completed=room.lastNarration;
+  if(draft&&draftContextMatches(room,draft))draft.contextHash=narrationContextHash(room,draft.messageId);
+  if(completed&&savedContextMatches(room,completed))completed.contextHash=narrationContextHash(room,completed.messageId);
 }
 // Some models replay a partial word after a newline ("стра" + "\nстража").
 // Restrict this repair to that observed seam: ordinary spaces and common complete

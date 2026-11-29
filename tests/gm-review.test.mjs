@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reviewGameNarration} from '../server/gm-review.mjs';
+import {guardGameNarration,reviewGameNarration} from '../server/gm-review.mjs';
 import {createAdventureGame,adventureActor,adventureAction} from '../server/adventure-engine.mjs';
 import {upsertChallenge} from '../server/ability-checks.mjs';
 import {defaultAbilities} from '../shared/srp.mjs';
@@ -90,7 +90,7 @@ test('Invented or empty evidence never authorizes a rewrite based on an unground
 
 test('Malformed or internally inconsistent audit fails closed instead of silently trusting the text',async()=>{
  for(const answer of ['{broken',{valid:false,violations:[]},{valid:true,violations:[{kind:'fact',evidence:'Арвин',note:'Ошибочное имя.'}]}]){
-  const calls=[];await assert.rejects(reviewGameNarration({...fixture(),text:'Арвин согласен.',completion:mockCompletion([answer],calls)}),error=>error.code==='GM_NARRATION_CONFLICT');assert.equal(calls.length,1);
+  const calls=[];await assert.rejects(reviewGameNarration({...fixture(),text:'Арвин согласен.',completion:mockCompletion([answer],calls)}),error=>error.code==='GM_NARRATION_CONFLICT');assert.equal(calls.length,typeof answer==='string'?2:1);
  }
 });
 
@@ -289,4 +289,67 @@ test('An isolated impossible attempt can publish its engine outcome when the che
  assert.equal(calls.length,1);
  input.room.messages.splice(-1,0,{id:'second-player',role:'user',userId:'other',content:'Пытаюсь взобраться наверх.'});
  await assert.rejects(reviewGameNarration({...input,text:'Гора двигается.',completion:mockCompletion(['{broken'])}),error=>error.code==='GM_NARRATION_CONFLICT');
+});
+
+test('Malformed first audit retries once with usable evidence-first context and accepts the valid verdict',async()=>{
+ const calls=[],text='Арвин отказывается снижать цену.';
+ const result=await reviewGameNarration({...fixture(),text,completion:mockCompletion(['{broken',{valid:true,violations:[]}],calls)});
+ assert.equal(result.text,text);assert.equal(calls.length,2);
+ assert.equal(calls[1].schema.required[0],'valid');
+});
+
+test('Without checks, the server still blocks an invented payment and decisions for the heroes',()=>{
+ const input=fixture(),room=input.room;
+ room.messages=[];room.tactical.actors.find(a=>a.player).inventory=[];
+ const bad='Бог достал 50 золотых и положил их на стойку. Бог согласился на условие. Бог решил уйти из таверны.';
+ const violations=guardGameNarration(room,bad);
+ assert.ok(violations.some(v=>v.kind==='resource'&&v.note.includes('0 золотых')));
+ assert.equal(violations.filter(v=>v.kind==='player_action').length,2);
+ assert.deepEqual(guardGameNarration(room,'Бармен предлагает подсказку за 50 золотых. — Что скажете?'),[]);
+});
+
+test('An empty local model reply preserves the outcome of a single bound dialogue check',async()=>{
+ for(const [die,expected] of [[2,/отказывается снизить цену/u],[20,/соглашается на условия торга/u]]){
+  const input=fixture({roll:die}),post=input.room.messages.find(m=>m.id==='current'),calls=[];
+  post.dialogue={type:'reply',to:'Арвин',prompt:'Цена меча — десять монет.',choice:'custom'};
+  const before=snapshot(input),result=await reviewGameNarration({...input,
+   text:'[SAS_DIALOGUE: Бог] Покупаешь меч?\n[SAS_OPTION: accept] Да, я куплю меч.',completion:mockCompletion([],calls)});
+  assert.match(result.text,expected);
+  assert.doesNotMatch(result.text,/SAS_|передаёт|покупает|\d/u);
+  assert.equal(result.repaired,true);assert.equal(calls.length,0);assert.deepEqual(snapshot(input),before);
+ }
+ const input=fixture();
+ await assert.rejects(reviewGameNarration({...input,text:' ',completion:mockCompletion([])}),/пустой текст/u);
+});
+
+test('A failed reply to a priced NPC offer cannot publish a smaller gold price even when the model approves it',async()=>{
+ const drafts=[
+  'Орен поднимает бровь.\n— 40 золотых — это моё последнее слово. Решение за тобой.',
+  '«Однако, я уважаю ваше желание сэкономить. Скажем, 40 золотых — и я расскажу вам всё. Но не меньше. Это моя последняя цена».',
+  'Орен говорит: «Подумаю и пойду вам навстречу».',
+ ];
+ for(const original of drafts){
+  const input=fixture(),calls=[];
+  const post=input.room.messages.find(m=>m.id==='current'),intent='Я предлагаю назвать цену поменьше, а пока не плачу.';
+  Object.assign(post,{content:intent,dialogue:{type:'reply',offerId:'trade',choice:'custom',to:'Орен',prompt:'За подсказку я прошу 50 золотых.'}});
+  input.room.dialogueOffers=[{id:'trade',targetId:'host',fromId:'',replyId:post.id,priceGold:50}];
+  for(const item of [...input.room.tactical.log,...input.room.tactical.eventArchive])if(item.calculation?.kind==='check')item.calculation.intent=intent;
+  const reply=await reviewGameNarration({...input,text:original,completion:mockCompletion([valid],calls)});
+  assert.equal(reply.text,'Собеседник отказывается снизить цену. Цена остаётся 50 золотых.');
+  assert.equal(calls.length,0,'A known mechanical failure does not need another call to the narrator');
+  assert.ok(reply.violations.some(violation=>violation.kind==='outcome'));
+  assert.ok(guardGameNarration(input.room,original).some(violation=>violation.kind==='outcome'));
+  const refusal='Орен отвечает: «Не за 40 золотых. Цена прежняя».';
+  const known=await reviewGameNarration({...input,text:refusal,completion:mockCompletion([valid],calls)});
+  assert.equal(known.text,refusal);
+  assert.equal(calls[0].context.transactionLimits[0].statedStartingGold,50);
+ }
+});
+
+test('A GM cannot add a payment promise using a player quote after an accepted dialogue reply',()=>{
+ const input=fixture(),post=input.room.messages.find(m=>m.id==='current');
+ Object.assign(post,{content:'Прошу назвать цену поменьше. Оплату пока не предлагаю.',dialogue:{type:'reply',choice:'custom',prompt:'Подсказка стоит 50 золотых.'}});
+ const text='Бог смотрит на Орена и говорит:\n— Я готов заплатить.\n\nОрен сохраняет прежнюю цену.';
+ assert.ok(guardGameNarration(input.room,text).some(v=>v.kind==='player_action'&&v.evidence.includes('Бог')));
+ assert.deepEqual(guardGameNarration(input.room,'Орен сохраняет прежнюю цену и ждёт ответа.'),[]);
 });

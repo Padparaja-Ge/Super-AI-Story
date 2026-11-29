@@ -123,3 +123,103 @@ test('Host voice moderation reaches an actual guest socket; guests cannot remove
  await assert.rejects(c.command('voice',{action:'moderate',target:'host',muted:true}),e=>e.status===403);f.room.voiceCommand({action:'moderate',target:joined.selfId,muted:true});await until(()=>c.status().room.media.voice.forcedMuted.includes(joined.selfId));assert.equal(c.status().room.media.voice.participants.find(p=>p.id===joined.selfId).forcedMuted,true);
  await assert.rejects(c.command('voice',{action:'muted',muted:false}),e=>e.status===403);await c.command('voice',{action:'leave'});await c.command('voice',{action:'join'});assert.ok(f.room.status().room.media.voice.forcedMuted.includes(joined.selfId));f.room.voiceCommand({action:'moderate',target:joined.selfId,muted:false});await until(()=>!c.status().room.media.voice.forcedMuted.includes(joined.selfId));assert.equal(c.status().room.media.voice.participants.find(p=>p.id===joined.selfId).muted,true);await c.command('voice',{action:'muted',muted:false});assert.equal(JSON.stringify(f.state.multiplayer),before,'Transient moderation must not write narrative or memory');
 });
+
+test('D&D dialogue crosses the actual guest socket, is exclusive to the addressed hero and preserves player text',async t=>{
+ const f=await setup(t,{lobby:false}),guest=f.makeClient(),joined=await f.join(guest),id=joined.selfId;
+ const state=f.getState(),g=state.multiplayer.tactical;
+ Object.assign(g,{phase:'players',order:['host',id],turn:0});f.saveState(state);
+ f.room.act({action:'dialogueOffer',targetId:id,prompt:'Осмотрим таверну?'});
+ await until(()=>guest.status().room.dialogueOffers?.length===1);
+ const offer=guest.status().room.dialogueOffers[0];
+ assert.throws(()=>f.room.act({action:'dialogueReply',offerId:offer.id,choice:'accept'}),/другому/);
+ const current=f.getState();current.multiplayer.tactical.turn=1;f.saveState(current);
+ await guest.command('game',{action:'dialogueReply',offerId:offer.id,choice:'custom',text:'Хочу поговорить с барменом.'});
+ await until(()=>guest.status().messages.at(-1)?.dialogue?.choice==='custom'&&!guest.status().room.dialogueOffers.length);
+ assert.equal(f.state.multiplayer.messages.at(-1).content,'Хочу поговорить с барменом.');
+ assert.equal(f.state.multiplayer.dialogueOffers.at(-1).replyId,f.state.multiplayer.messages.at(-1).id);
+ await assert.rejects(guest.command('game',{action:'dialogueReply',offerId:offer.id,choice:'accept'}),/уже сделан/);
+});
+
+test('D&D template becomes a usable lorebook and private GM errors remain host-only',async t=>{
+ const f=await setup(t,{lobby:false}),guest=f.makeClient();
+ let status=f.room.configure({worldTemplateId:'aincrad'});
+ assert.equal(status.room.worldTemplateId,'aincrad');
+ assert.equal(f.state.lorebooks.find(b=>b.id===status.lorebookIds[0]).entries.length,14);
+ assert.ok(f.room.context().state.lorebooks.some(b=>b.id===status.lorebookIds[0]));
+ const s=f.getState();s.multiplayer.gmError='HOST_ONLY_DIAGNOSTIC';f.saveState(s);
+ const joined=await f.join(guest);
+ assert.equal(joined.room.gmError,undefined);
+ assert.equal(f.room.status().room.gmError,'HOST_ONLY_DIAGNOSTIC');
+ status=f.room.configure({worldTemplateId:'frieren'});
+ assert.deepEqual(status.lorebookIds,['sas-dnd-world-frieren']);
+ assert.equal(f.state.lorebooks.filter(b=>b.id.startsWith('sas-dnd-world-')).length,2);
+});
+
+test('A priced NPC offer checks inventory, never charges twice, and records the actual payment in the engine',async t=>{
+ const f=await setup(t,{lobby:false});
+ const {recordGmDialogue}=await import('../server/room-dialogue.mjs');
+ const s=f.getState(),r=s.multiplayer,g=r.tactical;
+ g.actors[0].inventory=[];Object.assign(g,{phase:'players',order:['host'],turn:0});
+ const prompt='Дам подсказку за 50 золотых.';
+ recordGmDialogue(r,'gm-price',[{recipient:g.actors[0].name,prompt}],prompt);
+ const offer=r.dialogueOffers.at(-1);
+ assert.equal(offer.priceGold,50);f.saveState(s);
+ const choice={action:'dialogueReply',offerId:offer.id,choice:'accept',payGold:true};
+ assert.throws(()=>f.room.act(choice),/0 золотых.*50/);
+ assert.equal(f.state.multiplayer.messages.length,0);
+ const next=f.getState();next.multiplayer.tactical.actors[0].inventory=[{id:'my-gold',name:'Золотые монеты',quantity:53}];f.saveState(next);
+ const result=f.room.act(choice);
+ assert.equal(result.message.dialogue.paidGold,50);
+ assert.equal(f.state.multiplayer.tactical.actors[0].inventory[0].quantity,3);
+ assert.equal(f.state.multiplayer.tactical.eventArchive.at(-1).calculation.kind,'payment');
+ assert.throws(()=>f.room.act(choice),/уже сделан/);
+ assert.equal(f.state.multiplayer.tactical.actors[0].inventory[0].quantity,3);
+});
+
+test('Existing D&D book gains extra entries on reopen once and keeps edits, deleted entries and disabled vectors',async t=>{
+ const f=await setup(t,{lobby:false});
+ const selected=f.room.configure({worldTemplateId:'witcher'}),before=f.getState();
+ const book=before.lorebooks.find(b=>b.id===selected.room.worldBookId);
+ assert.equal(book.entries.length,14);
+ delete before.multiplayer.chatId;
+ delete book.sasDndPresetVersion;
+ book.entries=book.entries.slice(0,2);book.entries[0].content='Мой вариант Континента.';
+ book.entries[1].priority=17;book.entries[1].vectorized=false;
+ f.saveState(before);
+ await f.room.stop();
+ const reopened=await f.room.start({port:0,personaId:persona.id});
+ assert.equal(reopened.room.worldBookId,book.id);
+ const upgraded=f.state.lorebooks.find(b=>b.id===book.id);
+ assert.equal(upgraded.entries.length,13);
+ assert.equal(upgraded.entries[0].content,'Мой вариант Континента.');
+ assert.equal(upgraded.entries[1].priority,17);
+ assert.equal(upgraded.entries[1].vectorized,false);
+ assert.equal(upgraded.entries[1].type,'lore');
+ assert.equal(upgraded.entries.filter(e=>e.vectorized).length,11);
+ const bundle=await f.room.backup();
+ await f.room.stop();await f.room.restoreBackup(bundle);
+ const restored=await f.room.start({port:0,personaId:persona.id});
+ assert.equal(restored.room.worldTemplateId,'witcher');
+ assert.notEqual(restored.room.worldBookId,book.id);
+ assert.ok(restored.lorebookIds.includes(restored.room.worldBookId));
+ assert.equal(f.state.lorebooks.find(b=>b.id===restored.room.worldBookId).entries.length,13);
+});
+
+test('Editorial lore migration updates untouched facts and never restores an entry removed from an old template',async()=>{
+ const {makeDndWorldBook,updateDndWorldBook,dndWorldAdventureBrief}=await import('../shared/dnd-worlds.mjs');
+ const book=makeDndWorldBook('aincrad');
+ const base=book.entries.find(e=>e.id.endsWith('-0'));
+ const deleted=book.id+'-agil';
+ const oldText='Айнкрад — многоэтажная крепость с безопасными городскими зонами, полями и лабиринтами. Нервное подключение не позволяет игрокам выйти обычным способом. Смерть в игре реальна, но сам расчёт увечий и смерти принадлежит движку и правилам кампании.';
+ const oldEntries=book.entries.filter(e=>!['-nervegear','-silica','-lisbeth','-after-raid'].some(suffix=>e.id.endsWith(suffix))&&e.id!==deleted)
+  .map(e=>e.id===base.id?{...e,content:oldText}:e.id.endsWith('-kirito')?{...e,content:'Кирито в моей версии помогает группе.'}:e);
+ const migrated=updateDndWorldBook({...book,sasDndPresetVersion:2,entries:oldEntries},'aincrad');
+ assert.equal(migrated.entries.length,13);
+ assert.match(migrated.entries.find(e=>e.id===base.id).content,/NerveGear/);
+ assert.equal(migrated.entries.find(e=>e.id.endsWith('-kirito')).content,'Кирито в моей версии помогает группе.');
+ assert.ok(!migrated.entries.some(e=>e.id===deleted));
+ assert.deepEqual(updateDndWorldBook(migrated,'aincrad'),migrated);
+ const brief=dndWorldAdventureBrief(migrated);
+ assert.equal(brief.worldFacts.length,1);assert.match(brief.worldFacts[0],/первая арка|первой арки/);
+ assert.ok(brief.possibleOpenings.every(text=>text.startsWith('Авторская зацепка SAS.')));
+});

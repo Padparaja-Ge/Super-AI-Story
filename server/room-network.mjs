@@ -3,6 +3,7 @@ import {createReadStream} from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {downloadRoomBinary} from './room-network-download.mjs';
 
 const RELEASE_API='https://api.github.com/repos/cloudflare/cloudflared/releases/latest';
@@ -60,12 +61,30 @@ export function createRoomNetwork({dataDir,getRoom,diagnostics=()=>{},fetchImpl=
       const processHandle=spawnImpl(executable,['tunnel','--config',config,'--no-autoupdate','--url',origin,'--protocol','http2','--metrics','127.0.0.1:0','--management-diagnostics=false'],{cwd:directory,env,windowsHide:true,stdio:['ignore','pipe','pipe']});child=processHandle;log('starting',{roomId});
       childExit=new Promise(resolve=>{processHandle.once('exit',resolve);processHandle.once('error',resolve);});
       return await new Promise((resolve,reject)=>{
-        let settled=false,output='',timer;
-        const finish=(error,url)=>{if(settled)return;settled=true;clearTimeout(timer);startCancel=null;if(error){tunnel={state:'error',url:'',roomId,error:error.message};reject(error);void terminateChild(processHandle);}else{tunnel={state:'running',url,roomId,error:''};log('started',{roomId});roomWatch=setInterval(()=>{const current=getRoom();if(!current?.running||(current.room?.id||current.id)!==roomId||current.port!==room.port)void stop();},roomCheckMs);roomWatch.unref?.();resolve(status());}};
+        let settled=false,output='',timer,verifying=false;
+        const probe=new AbortController();
+        const finish=(error,url)=>{if(settled)return;settled=true;clearTimeout(timer);probe.abort();startCancel=null;if(error){tunnel={state:'error',url:'',roomId,error:error.message};reject(error);void terminateChild(processHandle);}else{tunnel={state:'running',url,roomId,error:''};log('started',{roomId});roomWatch=setInterval(()=>{const current=getRoom();if(!current?.running||(current.room?.id||current.id)!==roomId||current.port!==room.port)void stop();},roomCheckMs);roomWatch.unref?.();resolve(status());}};
         startCancel=()=>finish(fail('Запуск интернет-ссылки отменён.'));
-        const receive=chunk=>{output=(output+String(chunk)).slice(-8192);const match=output.match(/https:\/\/([a-z0-9]+(?:-[a-z0-9]+)*)\.trycloudflare\.com\b/);if(match)finish(null,match[0]);};
+        const verify=async url=>{
+          while(!probe.signal.aborted){
+            try{
+              const response=await fetchImpl(url+'/room-info',{redirect:'error',signal:AbortSignal.any([probe.signal,AbortSignal.timeout(4000)]),headers:{Accept:'application/json'}});
+              if(response.ok){
+                const info=JSON.parse((await limitedBody(response,16384)).toString('utf8'));
+                if(info.sasRoom===1&&info.id===roomId){finish(null,url);return;}
+              }else await response.body?.cancel().catch(()=>{});
+            }catch{/* DNS and edge routing may still be coming online. */}
+            await delay(350,undefined,{signal:probe.signal}).catch(()=>{});
+          }
+        };
+        const receive=chunk=>{
+          if(settled||verifying)return;
+          output=(output+String(chunk)).slice(-8192);
+          const match=output.match(/https:\/\/([a-z0-9]+(?:-[a-z0-9]+)*)\.trycloudflare\.com(?=\s|\||$)/);
+          if(match){verifying=true;void verify(match[0]);}
+        };
         processHandle.stdout?.on('data',receive);processHandle.stderr?.on('data',receive);processHandle.once('error',()=>finish(fail('Не удалось запустить cloudflared. Переустановите компонент.',502)));processHandle.once('exit',(code)=>{if(!settled)finish(fail('cloudflared завершился до подключения. Проверьте интернет и брандмауэр.',502));else if(child===processHandle){child=null;clearInterval(roomWatch);tunnel={state:code===0?'stopped':'error',url:'',roomId:'',error:code===0?'':'Интернет-соединение cloudflared завершилось. Запустите ссылку снова.'};}});
-        timer=setTimeout(()=>finish(fail('Интернет-ссылка не открылась вовремя. Проверьте соединение или используйте Radmin VPN.',504)),Math.max(100,startTimeoutMs));
+        timer=setTimeout(()=>finish(fail('Интернет-ссылка не подтвердила доступ к комнате. Проверьте, открывается ли trycloudflare.com в вашей сети, или используйте Radmin VPN.',504)),Math.max(100,startTimeoutMs));
       });
     })().catch(error=>{if(tunnel.state==='starting')tunnel={state:'error',url:'',roomId:'',error:error.message};throw error;}).finally(()=>{startingPromise=null;});return startingPromise;
   }

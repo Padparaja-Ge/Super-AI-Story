@@ -30,6 +30,7 @@ export default function App() {
   useFrontendDiagnostics();
   const [state, setState] = useState<AppState|null>(null), stateRef = useRef<AppState|null>(null);
   const [view,setView] = useState<View>(window.location.hash.startsWith('#join-room=')?'multiplayer':'chat'), [chatId,setChatId] = useState('chat-first');
+  const [loreBookId,setLoreBookId]=useState('');
   const [toast,setToast] = useState<{message:string;error:boolean}|null>(null), [saveStatus,setSaveStatus] = useState('Сохранено локально');
   const [loadError,setLoadError] = useState(''), [collapsed,setCollapsed] = useState(window.innerWidth<800), [query,setQuery] = useState('');
   const extensions=useExtensions();
@@ -90,7 +91,7 @@ export default function App() {
     const next = structuredClone(stateRef.current); fn(next); stateRef.current=next;setState(next);dirty.current=true;setSaveStatus('Сохраняем…');
     if(timer.current)clearTimeout(timer.current); timer.current=setTimeout(()=>{flush().catch(()=>{});},450);
   };
-  const navigate = (v:View,characterId?:string) => {if(v==='characters')setCardId(characterId||'');setView(v); if(window.innerWidth<800)setCollapsed(true);};
+  const navigate = (v:View,characterId?:string) => {if(v==='characters')setCardId(characterId||'');if(v==='lore')setLoreBookId(characterId||'');setView(v); if(window.innerWidth<800)setCollapsed(true);};
   useEffect(()=>{extensionRuntime.bind({view,chatId,task,update,flush,navigate,notify});},[view,chatId,task]);
   useEffect(()=>{if(state)extensionRuntime.emit('stateChanged',{revision:state.revision});},[state?.revision]);
   const newChat = (characterId?:string) => {
@@ -126,11 +127,11 @@ export default function App() {
     {view==='characters'&&<CharactersView {...props} key={cardId} initialCharacterId={cardId} onStart={newChat}/>}
     {view==='personas'&&<PersonasView {...props}/>}
     {view==='appearance'&&<AppearanceView {...props} onBack={()=>navigate('technical')}/>}
-    {view==='lore'&&<LoreView {...props}/>}
+    {view==='lore'&&<LoreView {...props} initialBookId={loreBookId}/>}
     {view==='memory'&&<MemoryView {...props} chat={chat} onSelectChat={setChatId}/>}
     {view==='models'&&<ModelsView {...props} onBack={()=>navigate('technical')}/>}
     {view==='plugins'&&<PluginsView {...props}/>}
-    {view==='storybooks'&&<StorybooksView {...props}/>}{view==='multiplayer'&&<MultiplayerView {...props}/>}
+    {view==='storybooks'&&<StorybooksView {...props}/>}{view==='multiplayer'&&<MultiplayerView {...props} openLorebook={id=>navigate('lore',id)}/>}
     {view==='technical'&&<TechnicalSettings {...props} navigate={navigate}/>}
     {view==='settings'&&<SettingsView {...props} chat={chat} onSelectChat={setChatId}/>}{['settings','technical'].includes(view)&&<ExtensionSlot name="settings"/>}<ExtensionSlot name="workspace-bottom"/>
     </div>

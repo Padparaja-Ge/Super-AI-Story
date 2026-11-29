@@ -4,6 +4,7 @@ import {mountRoomMedia} from './room-media-client.js';
 import {createBrowserRecovery} from './room-recovery.js';
 import {validateSRP} from './srp.mjs';
 import {renderGame} from './room-game.js';
+import {mountRoomDicePicker} from './room-dice-picker.mjs';
 const $=id=>document.getElementById(id);
 let admission='pending',activeToken='',roomCacheId=new URLSearchParams(location.search).get('room')||'';
 let socket,joined=false,selfId='',currentPersona,room={},participants=[],turn={free:true,eligible:[]},generating=false,popup,localOrigin='',nonce='',rewriteSource='';
@@ -22,7 +23,10 @@ function addMessage(m){
   const container=$('messages'),follow=container.scrollHeight-container.scrollTop-container.clientHeight<100;
   archive.set(m.id,m);messages.set(m.id,m);let box=boxes.get(m.id);
   if(!box){box=document.createElement('article');box.className='message';const who=document.createElement('b'),text=document.createElement('span');text.className='message-content';box.append(who,text);boxes.set(m.id,box);$('messages').append(box);}
-  box.querySelector('b').replaceChildren(avatarElement(room.cast?.find(character=>character.id===m.characterId)?.avatar||room.avatars?.[m.userId]),document.createTextNode((m.name||'Ведущий')+(m.editedAt?' · изменено хостом':'')));box.querySelector('.message-content').textContent=m.content||'';
+  box.querySelector('b').replaceChildren(avatarElement(room.cast?.find(character=>character.id===m.characterId)?.avatar||room.avatars?.[m.userId]),document.createTextNode(((['dnd','custom'].includes(room.mode)&&m.role==='user'?(m.personaName||room.tactical?.actors?.find(a=>a.id===m.userId)?.name||m.name):m.name)||'Ведущий')+(m.editedAt?' · изменено хостом':'')));box.querySelector('.message-content').textContent=m.content||'';
+  let dialogueLabel=box.querySelector('.dialogue-label');
+  if(m.dialogue&&!dialogueLabel){dialogueLabel=document.createElement('small');dialogueLabel.className='dialogue-label';box.querySelector('.message-content').before(dialogueLabel);}
+  if(dialogueLabel)dialogueLabel.textContent=m.dialogue?.type==='offer'?uiText('Обращение к {0}',[m.dialogue.targetName]):m.dialogue?uiText('В ответ на «{0}»',[m.dialogue.prompt])+' · '+uiText(dialogueChoices[m.dialogue.choice]||'Свой ответ'):'';
   if(m.kind==='image'&&!box.querySelector(':scope > img'))for(let i=0;i<Math.min(16,m.imageCount||0);i++){const image=document.createElement('img');image.src='/media/'+encodeURIComponent(m.imageId)+'/'+i+'?code='+encodeURIComponent($('code').value.trim());image.alt='Изображение сцены от хоста';image.loading='lazy';box.append(image);}
   if(m.content?.trim()&&!box.querySelector('.room-translate')){const translate=document.createElement('button');translate.type='button';translate.className='secondary room-translate';translate.textContent=uiText('Перевести');translate.onclick=async()=>{translate.disabled=true;try{const response=await fetch('/translate?code='+encodeURIComponent($('code').value.trim()),{method:'POST',headers:{'Content-Type':'application/json','X-SAS-Resume':activeToken},body:JSON.stringify({messageId:m.id,targetLang:$('translation-language').value||'ru'})}),result=await response.json();if(!response.ok)throw Error(result.error||'Перевод недоступен.');let translated=box.querySelector('.room-translation');if(!translated){translated=document.createElement('p');translated.className='room-translation';box.append(translated);}translated.textContent=result.translation;}catch(e){error(e.message);}finally{translate.disabled=false;}};box.append(translate);}
   while(messages.size>300){const id=messages.keys().next().value;messages.delete(id);boxes.get(id)?.remove();boxes.delete(id);}
@@ -45,7 +49,9 @@ $('backup').onclick=async()=>{try{await archiveReady;if(admission!=='approved')t
 $('lobby-ready').onclick=()=>{const own=room.lobby?.players?.find(p=>p.id===selfId);command('lobby-ready',{ready:!own?.ready});};
 $('lobby-leave').onclick=()=>{$('leave').click();};
 function renderLobby(){const waiting=joined&&(admission==='pending'||room.lobby?.enabled&&room.lobby.phase!=='playing');$('lobby').hidden=!waiting;$('game-panels').classList.toggle('lobby-hidden',waiting);$('game-layout').classList.toggle('lobby-hidden',waiting);$('room-media').hidden=admission!=='approved';$('lobby-status').textContent=admission==='pending'?uiText('Заявка отправлена. Ожидаем допуска хоста.'):uiText('Вы допущены. Подтвердите готовность и дождитесь начала игры.');const own=room.lobby?.players?.find(p=>p.id===selfId);$('lobby-ready').hidden=admission!=='approved';$('lobby-ready').textContent=own?.ready?uiText('Не готов'):uiText('Я готов');$('lobby-players').replaceChildren(...(room.lobby?.players||[]).map(p=>{const item=document.createElement('li');item.textContent=p.name+' · '+p.personaName+' · '+(p.status==='pending'?'ожидает допуска':p.ready?'готов':'не готов');return item;}));}
-function renderDiceLabel(){const byAction=room.tactical?.version===2&&Number($('sides').value)===20;$('dice').textContent=byAction?uiText('d20 по действию'):uiText('Бросить кубик');$('dice').title=byAction?uiText('Сначала отправьте свои слова и действия. Ведущий назначит сложность последнего вашего действия, движок рассчитает результат. Свободная проверка доступна в «Мой ход».'):uiText('Бросить выбранный кубик');}
+let selectedDie=20;
+const dicePicker=mountRoomDicePicker($('sides'),{label:uiText('Кубик'),onChange:value=>{selectedDie=value;renderDiceLabel();}});
+function renderDiceLabel(){const byAction=room.tactical?.version===2&&selectedDie===20;$('dice').textContent=byAction?uiText('d20 по действию'):uiText('Бросить кубик');$('dice').title=byAction?uiText('Сначала отправьте свои слова и действия. Ведущий назначит сложность последнего вашего действия, движок рассчитает результат. Свободная проверка доступна в «Мой ход».'):uiText('Бросить выбранный кубик');}
 let campaignJournalKey='';
 function renderCampaignJournal(){
   const journal=$('campaign-journal');
@@ -76,6 +82,55 @@ function renderCampaignJournal(){
     }
   }
 }
+const dialogueChoices={accept:'Согласиться',decline:'Отказаться',neutral:'Уточнить условия',custom:'Свой ответ'};
+const dialogueChecks={strength:'Сила',dexterity:'Ловкость',constitution:'Телосложение',intelligence:'Интеллект',wisdom:'Мудрость',charisma:'Харизма'};
+let dialogueSnapshot='';
+function renderDialogue(canWrite){
+ const root=$('dialogue'),enabled=canWrite&&pending.size===0,offers=room.dialogueOffers||[];
+ const targets=(room.tactical?.actors||[]).filter(a=>a.player&&a.id!==selfId&&a.hp>0&&a.online!==false);
+ root.hidden=room.tactical?.version!==2||(!offers.length&&!targets.length);
+ if(root.hidden)return;
+ const snapshot=JSON.stringify([room.id,selfId,offers,targets.map(a=>[a.id,a.name])]);
+ if(snapshot===dialogueSnapshot){root.querySelectorAll('fieldset').forEach(f=>{f.disabled=!enabled;});return;}
+ dialogueSnapshot=snapshot;
+ root.replaceChildren();
+ for(const offer of offers){
+  const card=document.createElement('article'),title=document.createElement('strong'),prompt=document.createElement('blockquote');
+  title.textContent=offer.fromName+' → '+offer.targetName;prompt.textContent=offer.prompt;card.append(title,prompt);
+  if(offer.targetId===selfId){
+   const form=document.createElement('form'),fields=document.createElement('fieldset'),choice=document.createElement('div'),reply=document.createElement('textarea'),check=document.createElement('select'),submit=document.createElement('button');
+   choice.className='room-choice-grid';choice.setAttribute('role','group');choice.setAttribute('aria-label',uiText('Варианты ответа'));
+   let selected='';
+   for(const [key,label] of Object.entries(dialogueChoices)){
+    const button=document.createElement('button'),title=document.createElement('span');button.type='button';button.className='room-choice';button.dataset.roomChoice=key;button.setAttribute('aria-pressed','false');title.textContent=uiText(label);button.append(title);
+    if(offer.options?.[key]){const sample=document.createElement('small');sample.textContent=offer.options[key];button.append(sample);}
+    button.onclick=()=>{selected=key;reply.value=offer.options?.[key]||'';for(const node of choice.children)node.setAttribute('aria-pressed',String(node===button));editor.hidden=false;updatePay();};
+    choice.append(button);
+   }
+   reply.maxLength=1200;reply.placeholder=uiText('Слова или действие персонажа');reply.setAttribute('aria-label',reply.placeholder);
+   check.setAttribute('aria-label',uiText('Проверка ответа'));check.add(new Option(uiText('Без броска'),''));
+   for(const [key,label] of Object.entries(dialogueChecks))check.add(new Option(uiText(label),key));
+   submit.textContent=uiText('Отправить ответ');submit.type='submit';
+   const payLabel=document.createElement('label'),pay=document.createElement('input');pay.type='checkbox';payLabel.hidden=true;
+   payLabel.append(pay,' '+uiText('Оплатить из инвентаря: {0} золотых',[offer.priceGold||0]));
+   const updatePay=()=>{pay.checked=false;payLabel.hidden=selected!=='accept'||!!check.value||!offer.priceGold;};
+   check.addEventListener('change',updatePay);
+   const editor=document.createElement('div');editor.className='room-choice-editor';editor.hidden=true;editor.append(reply,check,payLabel,submit);
+   fields.disabled=!enabled;fields.append(choice,editor);form.append(fields);card.append(form);
+   form.onsubmit=e=>{e.preventDefault();if(!selected||selected==='custom'&&!reply.value.trim())return error(uiText('Напишите свой ответ.'));command('game',{action:'dialogueReply',offerId:offer.id,choice:selected,text:reply.value,checkType:check.value,payGold:pay.checked&&!payLabel.hidden});};
+  }
+  root.append(card);
+ }
+ if(targets.length){
+  const details=document.createElement('details'),title=document.createElement('summary'),form=document.createElement('form'),fields=document.createElement('fieldset'),target=document.createElement('select'),prompt=document.createElement('textarea'),submit=document.createElement('button');
+  title.textContent=uiText('Обратиться к другому персонажу');target.add(new Option(uiText('Выберите персонажа'),''));
+  for(const a of targets)target.add(new Option(a.name,a.id));
+  target.required=true;target.setAttribute('aria-label',uiText('Кому'));prompt.maxLength=500;prompt.required=true;prompt.placeholder=uiText('Вопрос или предложение');prompt.setAttribute('aria-label',prompt.placeholder);submit.textContent=uiText('Отправить обращение');
+  fields.disabled=!enabled;fields.append(target,prompt,submit);form.append(fields);details.append(title,form);root.append(details);
+  form.onsubmit=e=>{e.preventDefault();if(prompt.value.trim())command('game',{action:'dialogueOffer',targetId:target.value,prompt:prompt.value});};
+ }
+}
+
 function renderMetadata(){
   renderCampaignJournal();
   renderDiceLabel();
@@ -92,6 +147,16 @@ function renderMetadata(){
   for(const [id,box] of boxes){const message=messages.get(id),partial=!generating&&(incomplete&&room.narration.messageId===id||message?.interrupted);let hint=box.querySelector('.message-incomplete-status');if(partial&&!hint){hint=document.createElement('small');hint.className='message-incomplete-status';box.append(hint);}if(hint){if(partial)hint.textContent=uiText('Ответ не закончен · ожидаем продолжения от хоста');else hint.remove();}}
   const ended=room.campaign?.phase==='ended';
   const canWrite=!ended&&joined&&admission==='approved'&&(!room.lobby?.enabled||room.lobby.phase==='playing')&&!generating&&!incomplete&&!participants.find(p=>p.id===selfId)?.muted&&(room.tactical?.version===2?room.tactical.phase==='players'&&room.tactical.order[room.tactical.turn]===selfId:turn.free||turn.eligible?.includes(selfId));
+  renderDialogue(canWrite);
+  const lastChoice=[...messages.values()].findLast(m=>m.userId===selfId&&m.dialogue?.type==='reply');
+  const check=lastChoice?.dialogue?.checkType&&room.tactical?.challenges?.find(c=>c.actorId===selfId&&c.messageId===lastChoice.id&&c.active!==false&&!c.lastResultId);
+  const roll=$('dialogue-roll');roll.hidden=!canWrite||!check;
+  if(!roll.hidden){
+   roll.querySelector('span').textContent=uiText('Проверка ответа')+' · '+uiText('Сложность')+' '+check.dc;
+   const button=roll.querySelector('button');button.disabled=pending.size>0;
+   button.textContent=uiText('Бросить')+' d'+(room.tactical.rules.checkDie??20);
+   button.onclick=()=>command('game',{action:'check',challengeId:check.id});
+  }
   $('send').disabled=!canWrite||pending.size>0;$('dice').disabled=!canWrite||pending.size>0;$('improve').disabled=ended;
   const own=room.tactical?.actors.find(a=>a.id===selfId);if(own&&!own.campaignReplacement&&currentPersona&&room.tactical.version===2){Object.assign(currentPersona,{level:own.level,className:own.className,abilities:own.abilities,inventory:own.inventory,spells:own.spells});try{localStorage.setItem('sas-guest-personas',JSON.stringify(personas));}catch{}}
   renderGame(room,selfId,command,$('code').value.trim(),ended||!joined||generating||incomplete||pending.size>0||participants.find(p=>p.id===selfId)?.muted);
@@ -101,7 +166,7 @@ function renderMetadata(){
 function command(type,body={}){
   if(!joined||socket?.readyState!==WebSocket.OPEN)return error(uiText('Нет соединения с комнатой.'));
   const requestId=String(Date.now())+Math.random();pending.set(requestId,{type,content:$('content').value});socket.send(JSON.stringify({...body,type,requestId}));renderMetadata();
-  const preparesCheck=type==='dice'&&Number(body.sides)===20||type==='game'&&['check','prepareCheck'].includes(body.action);
+  const preparesCheck=type==='dice'&&Number(body.sides)===20||type==='game'&&(['check','prepareCheck'].includes(body.action)||body.action==='dialogueReply'&&!!body.checkType);
   setTimeout(()=>{if(pending.delete(requestId)){error(uiText('Нет подтверждения от хоста. Проверьте чат перед повторной отправкой.'));renderMetadata();}},preparesCheck?120000:12000);
 }
 $('connect').onclick=async()=>{
@@ -134,12 +199,13 @@ $('connect').onclick=async()=>{
   ws.onclose=()=>{if(socket!==ws)return;joined=false;pending.clear();void browserRecovery.flush().catch(()=>{});$('join').style.display='block';renderMetadata();};
 };
 $('compose').onsubmit=e=>{e.preventDefault();error('');const content=$('content').value.trim();if(content)command('message',{content});};
-$('dice').onclick=()=>{error('');command('dice',{sides:Number($('sides').value)});};
-$('sides').onchange=renderDiceLabel;
+$('dice').onclick=()=>{error('');command('dice',{sides:selectedDie});};
 $('leave').onclick=()=>{void browserRecovery.flush().catch(()=>{});socket?.close(1000,'Left room');joined=false;pending.clear();$('room').style.display='none';$('join').style.display='block';renderMetadata();};
 $('export').onclick=async()=>{await archiveReady;if(!archiveComplete){error(uiText('Полный архив недоступен. Переподключитесь к хосту перед экспортом.'));return;}const href=URL.createObjectURL(new Blob([JSON.stringify({room,messages:[...archive.values()]},null,2)],{type:'application/json'})),a=document.createElement('a');a.href=href;a.download='SAS-multiplayer.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),1000);};
+let improvedDraft='';
 $('improve').onclick=()=>{
   error('');if(!$('content').value.trim())return error(uiText('Введите черновик.'));
+  if($('content').value.trim()===improvedDraft)return error(uiText('Нельзя повторно улучшить улучшенное сообщение. Дополните сообщение, чтобы его улучшить.'));
   let local;try{local=new URL($('localSas').value);if(!['http:','https:'].includes(local.protocol)||local.username||local.password)throw new Error();}catch{return error(uiText('Укажите HTTP(S)-адрес вашего SAS.'));}
   localOrigin=local.origin;nonce=String(Date.now())+Math.random();rewriteSource=$('content').value;
   popup=window.open(localOrigin+'/#room-rewrite','sas-local-rewrite');if(!popup)error(uiText('Разрешите открытие окна вашего SAS.'));
@@ -152,8 +218,8 @@ window.addEventListener('message',event=>{
     popup.postMessage({type:'sas-rewrite-request',nonce,text:rewriteSource,persona,room:{...room,messages:[...messages.values()].slice(-4)}},localOrigin);
   }
   if(event.data?.type==='sas-rewrite-result'&&event.data.nonce===nonce&&typeof event.data.text==='string'){
-    if($('content').value===rewriteSource)$('content').value=event.data.text.slice(0,8000);else error(uiText('Черновик изменился. Скопируйте вариант из окна вашего SAS.'));
+    if($('content').value===rewriteSource){$('content').value=event.data.text.slice(0,8000);improvedDraft=$('content').value.trim();}else error(uiText('Черновик изменился. Скопируйте вариант из окна вашего SAS.'));
   }
 });
 
-window.addEventListener("sas:interface-language",()=>{listPersonas();if(joined)renderMetadata();});
+window.addEventListener("sas:interface-language",()=>{dialogueSnapshot='';dicePicker.setLabel(uiText('Кубик'));listPersonas();if(joined)renderMetadata();});

@@ -23,8 +23,8 @@ export function CharactersView({state,update,flush,refresh,notify,onStart,initia
     </div>{deleting&&character&&<Modal title={t("Удалить персонажа?")} onClose={()=>setDeleting(false)}><p>{t("Карточка «")}{character.name}{t("» будет удалена. Связанные истории останутся без карточки.")}</p><div className="row"><Button danger onClick={()=>{update(s=>{s.characters=s.characters.filter(c=>c.id!==character.id);});setDeleting(false);}}>{t("Удалить")}</Button><Button onClick={()=>setDeleting(false)}>{t("Отмена")}</Button></div></Modal>}</div>;
 }
 
-export function LoreView({state,update,flush,refresh,notify}:StudioProps){
-  const [selected,setSelected]=useState(state.lorebooks[0]?.id||''),[entryId,setEntryId]=useState(''),[query,setQuery]=useState(''),[deleting,setDeleting]=useState(false);
+export function LoreView({state,update,flush,refresh,notify,initialBookId}:StudioProps&{initialBookId?:string}){
+  const [selected,setSelected]=useState(initialBookId||state.lorebooks[0]?.id||''),[entryId,setEntryId]=useState(''),[query,setQuery]=useState(''),[deleting,setDeleting]=useState(false);
   const book=state.lorebooks.find(l=>l.id===selected)||state.lorebooks[0],entry=book?.entries.find(e=>e.id===entryId)||book?.entries[0];
   const patch=(key:keyof LoreEntry,value:unknown)=>update(s=>{const e=s.lorebooks.find(l=>l.id===book.id)?.entries.find(e=>e.id===entry?.id);if(e)e[key]=value;});
   const newBook=()=>{const id=uid();update(s=>s.lorebooks.push({id,name:'Новый мир',description:'',enabled:true,entries:[]}));setSelected(id);};

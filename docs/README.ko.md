@@ -6,7 +6,7 @@
 
 SAS는 캐릭터 카드, 플레이어 페르소나, 세계관, 기억, 삽화, 음성 읽기를 하나로 모은 로컬 작업 공간입니다. 직접 준비한 GGUF 모델이나 호환 API를 사용하고, 친구를 같은 이야기에 초대할 수 있습니다.
 
-[Windows용 SAS 0.9.12 다운로드](https://github.com/Padparaja-Ge/Super-AI-Story/releases/download/v0.9.12/SAS-Windows-0.9.12.zip) · [전체 릴리스](https://github.com/Padparaja-Ge/Super-AI-Story/releases) · [사용 안내서](USER-GUIDE.md)
+[Windows용 SAS 0.9.13 다운로드](https://github.com/Padparaja-Ge/Super-AI-Story/releases/download/v0.9.13/SAS-Windows-0.9.13.zip) · [전체 릴리스](https://github.com/Padparaja-Ge/Super-AI-Story/releases) · [사용 안내서](USER-GUIDE.md)
 
 ## 주요 기능
 
@@ -23,11 +23,11 @@ SAS는 캐릭터 카드, 플레이어 페르소나, 세계관, 기억, 삽화, �
 
 ## Windows 설치
 
-1. Windows 10/11 x64용 **SAS-Windows-0.9.12.zip**을 다운로드합니다.
+1. Windows 10/11 x64용 **SAS-Windows-0.9.13.zip**을 다운로드합니다.
 2. 압축 파일 전체를 별도 폴더에 풀고 **SAS.exe**를 실행합니다. <code>app/</code>과 <code>engines/</code> 폴더를 같은 위치에 두세요.
 3. 설정의 ‘모델 및 API’에서 GGUF 모델을 선택하거나 API를 설정합니다.
 
-배포 패키지 실행에는 Node.js나 별도 빌드가 필요하지 않습니다. 작은 **SAS-Start-0.9.12.zip**은 <code>Start-SAS.cmd</code> 실행 시 같은 패키지를 내려받아 설치하므로 인터넷 연결이 필요합니다. 대화 모델, 임베딩 모델, ComfyUI는 별도로 선택합니다.
+배포 패키지 실행에는 Node.js나 별도 빌드가 필요하지 않습니다. 작은 **SAS-Start-0.9.13.zip**은 <code>Start-SAS.cmd</code> 실행 시 같은 패키지를 내려받아 설치하므로 인터넷 연결이 필요합니다. 대화 모델, 임베딩 모델, ComfyUI는 별도로 선택합니다.
 
 브라우저 모드는 <code>Start-SAS-Web.cmd</code>로 실행하며 기본 주소는 **http://127.0.0.1:3212**입니다. <code>Stop-SAS-Web.cmd</code>는 서버를 종료하고, <code>Repair-SAS.cmd</code>는 파일을 검사하고 복구합니다. 업데이트 전에 데이터를 백업하세요.
 

@@ -28,7 +28,7 @@ test('Narration removes standalone round completion banners, preserving dialogue
  assert.equal(cleanNarration('— Раунд завершён, — сказал судья.'),'— Раунд завершён, — сказал судья.');
  assert.ok(narrationStops(2).includes('\nРаунд 2 заверш'));
 });
-async function fixture(t,reply,{mode='dnd',npc=false,npcDecision,nativeTokens}={}){
+async function fixture(t,reply,{mode='dnd',npc=false,npcDecision,nativeTokens,embeddings}={}){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'sas-narration-')),calls=[];
   const provider=http.createServer(async(req,res)=>{let raw='';for await(const c of req)raw+=c;const body=JSON.parse(raw);
     if(nativeTokens&&req.url==='/apply-template'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({prompt:body.messages.map(m=>m.content).join('\n')}));return;}
@@ -42,7 +42,7 @@ async function fixture(t,reply,{mode='dnd',npc=false,npcDecision,nativeTokens}={
   const g=mode==='roleplay'?undefined:createAdventureGame(mode);if(g){g.actors=[adventureActor('host',persona,g.rules)];g.order=['host'];g.phase='gm';}
   if(npc){g.actors.push({...adventureActor('npc',{...persona,id:'npc',name:'Страж'},g.rules),player:false,x:1,y:1});g.inCombat=true;g.actors[0].abilities.dexterity=12;g.actors[1].abilities.dexterity=8;}
   state.multiplayer={id:'room-own',name:'Наша игра',mode,connectionId:state.connections[0].id,chatId:seed.chats[0].id,messages:[{id:'player',role:'user',name:'Рей',content:'Входим в таверну.',createdAt:new Date().toISOString()}],memory:[],summary:'',memorySettings:{autoSummary:false,vectorMemory:false},scene:{autoUpdate:false,location:'Площадь'},personas:{},tactical:g};
-  const opts={getState:()=>structuredClone(state),saveState:s=>{state=structuredClone(s);},getSecret:()=>'',dataDir:dir,tasks:{busy:()=>true}};
+  const opts={getState:()=>structuredClone(state),saveState:s=>{state=structuredClone(s);},getSecret:()=>'',dataDir:dir,embeddings,tasks:{busy:()=>true}};
   let room=createMultiplayer(opts);await room.start({port:0,personaId:persona.id});
   // The reopened GM phase must remain unchanged.
   if(g)assert.equal(state.multiplayer.tactical.phase,'gm');
@@ -179,6 +179,9 @@ test('Host may finish an edited partial without a model call; stale source canno
   const f=await fixture(t,()=>({text:'Страж ',eof:true}));await assert.rejects(f.room.generate());const id=f.state.multiplayer.messages.at(-1).id;
   f.room.editMessage('player','Игроки решили остаться на площади.');assert.equal(f.room.status().room.narration.canContinue,false);await assert.rejects(f.room.generate({continueMessageId:id}),/Контекст раунда изменён/);
   f.room.editMessage(id,'Страж остался на площади.');const before=f.calls.length;const result=await f.room.generate({acceptMessageId:id});assert.equal(result.accepted,true);assert.equal(f.calls.length,before);assert.equal(result.message.interrupted,false);assert.equal(f.state.multiplayer.tactical.round,2);
+  assert.equal(f.room.status().room.regeneration,undefined);
+  await assert.rejects(f.room.generate({regenerateMessageId:id}),error=>error.status===409);
+  assert.equal(f.calls.length,before);
 });
 
 test('Old-version interrupted narrator prose can be continued without repeating NPC decisions',async t=>{
@@ -409,6 +412,12 @@ test('D&D resumes an interrupted reply from a portable host backup after reassig
  changed.lorebooks[0].entries[0].content='Служебная лестница разрушена.';
  await f.room.restoreBackup(changed);
  assert.equal(f.room.status().room.narration.canContinue,false,'A changed source cannot inherit the old revision');
+ const moved=structuredClone(backup);
+ moved.room.scene.location='Башня вместо площади';
+ await f.room.restoreBackup(moved);
+ assert.equal(f.room.status().room.narration.canContinue,false,'Restoring a backup cannot make an edited scene current');
+ assert.equal(f.state.multiplayer.messages.at(-1).content,original.messages.at(-1).content);
+
 
  await f.room.restoreBackup(backup);
  const restored=f.state.multiplayer;
@@ -425,4 +434,229 @@ test('D&D resumes an interrupted reply from a portable host backup after reassig
  assert.equal(f.state.multiplayer.tactical.round,original.tactical.round+1);
  assert.equal(f.state.multiplayer.tactical.actors[0].slots,2);
  assert.equal(streamed,2);
+});
+
+test('Selected D&D template sends the relevant source to the real narration request but not another world',async t=>{
+ const f=await fixture(t,()=>({text:'На площади неспешно собираются люди.',reason:'stop'}),{
+  embeddings:{vectors:async(_s,texts)=>texts.map((text,i)=>i===0||text.includes('Кляйн держится своей группы')?[1,0]:[0,1])}
+ });
+ f.room.configure({worldTemplateId:'frieren'});
+ f.room.configure({worldTemplateId:'aincrad',memorySettings:{vectorMemory:true}});
+ const s=f.state;
+ s.settings.embeddings={...s.settings.embeddings,connectionId:'template-encoder'};
+ s.connections.push({id:'template-encoder',baseUrl:'http://127.0.0.1:3214/v1',model:'test-encoder'});
+ s.multiplayer.messages[0].content='Что известно о Furinkazan и Кляйне?';f.save(s);
+ await f.room.generate();
+ const prompt=f.calls.at(-1).messages;
+ const rag=prompt.find(m=>m.content.startsWith('[SAS_RAG_SOURCES]'));
+ assert.ok(rag);assert.match(rag.content,/Кляйн держится своей группы/);assert.doesNotMatch(rag.content,/Фрирен|Штарк|Север после победы/);
+ assert.ok(f.state.multiplayer.contextReport.sources.some(o=>o.name==='Кляйн'&&o.vectorScore>0));
+ assert.ok(f.state.multiplayer.contextReport.rag.count<=3);
+});
+
+test('A retrieved author-written hook is visibly labeled in the actual request and carries no established campaign status',async t=>{
+ const f=await fixture(t,()=>({text:'Герои слышат шум улицы.',reason:'stop'}));
+ f.room.configure({worldTemplateId:'secret-city'});
+ const s=f.state;
+ s.multiplayer.messages[0].content='Кто такой Пассажир без остановки? Сверяю табель вагонов и отметку диспетчера.';
+ f.save(s);
+ await f.room.generate();
+ const prompt=f.calls.at(-1).messages;
+ const rag=prompt.find(m=>m.content.startsWith('[SAS_RAG_SOURCES]'));
+ const record=rag?.content.split('\n').slice(1).map(JSON.parse).find(row=>row.name==='Пассажир без остановки');
+ assert.equal(record?.origin,'scenario');assert.match(record?.content,/Авторская зацепка SAS/u);
+ assert.ok(prompt.some(m=>m.role==='system'&&m.content.includes('только после того, как они появились в текущей партии')));
+});
+
+test('D&D Beta 2 publishes unsupported lookup as unknown without letting the narrator invent a result',async t=>{
+ const f=await fixture(t,()=>{throw new Error('A standalone archive answer must never call the narrative model');});
+ const s=f.state;
+ s.multiplayer.memorySettings={...s.multiplayer.memorySettings,vectorMemory:true,archiveMemory:true,archiveMemoryVersion:2};
+ s.multiplayer.messages=[
+  {id:'rumor',role:'assistant',content:'— Стражник перенёс янтарный компас на крышу, — сказала Ада.',createdAt:'2026-04-10T18:00:00Z'},
+  {id:'question',role:'user',userId:'host',personaName:persona.name,content:'Кто перенёс янтарный компас?',createdAt:'2026-04-10T18:01:00Z'},
+ ];
+ f.save(s);
+ const result=await f.room.generate();
+ assert.match(result.message.content,/неизвестно/);
+ assert.equal(result.message.kind,'archive-lookup');
+ assert.equal(f.state.multiplayer.contextReport.archiveAnswer,'verified-lookup');
+ assert.equal(f.room.status().room.regeneration,undefined);
+ assert.equal(f.calls.length,0);
+});
+
+
+test('A Beta 2 mixed turn quotes the archive, keeps the action in the model input and never reindexes the quote',async t=>{
+ const f=await fixture(t,body=>{
+  const prompt=body.messages.map(m=>m.content).join('\n');
+  assert.match(prompt,/Я остаюсь ждать рядом с воротами/);
+  assert.doesNotMatch(prompt,/кедровом сундуке|Где сейчас лежит янтарный компас/);
+  return {text:'За воротами слышны шаги стражника.',reason:'stop'};
+ });
+ const s=f.state;
+ s.multiplayer.memorySettings={...s.multiplayer.memorySettings,vectorMemory:true,archiveMemory:true,archiveMemoryVersion:2};
+ s.multiplayer.messages=[
+  {id:'fact',role:'assistant',content:'Рей нашёл янтарный компас в кедровом сундуке.',createdAt:'2026-04-10T18:00:00Z'},
+  ...Array.from({length:6},(_,i)=>({id:'filler-'+i,role:'assistant',content:'Над башней темнеет небо.',createdAt:new Date(Date.UTC(2026,3,10,18,0,i+1)).toISOString()})),
+  {id:'question',role:'user',userId:'host',personaName:persona.name,content:'Где сейчас лежит янтарный компас? Я остаюсь ждать рядом с воротами.',createdAt:'2026-04-10T18:01:00Z'},
+ ];
+ f.save(s);
+ const {message}=await f.room.generate();
+ assert.match(message.content,/нашёл янтарный компас в кедровом сундуке/);
+ assert.match(message.content,/За воротами слышны шаги стражника/);
+ assert.equal(f.state.multiplayer.contextReport.archiveAnswer,'verified-lookup-and-narration');
+ assert.equal(roomChat(f.state.multiplayer).messages.find(m=>m.id===message.id).content,'За воротами слышны шаги стражника.');
+ assert.equal(f.calls.length,1);
+});
+
+test('A legacy НРИ scene missing optional fields stays resumable across reopening',async t=>{
+ const prose=['Страж поднял фонарь. ','На свет проступили старые руны. ','Из-за двери донёсся звон. ','Там стоял пустой колокол.'];
+ const f=await fixture(t,(_body,calls)=>({text:prose[calls.length-1],reason:calls.length<4?'length':'stop'}),{mode:'custom'});
+ const initial=f.state,scene={location:'Архив',autoUpdate:false};
+ initial.multiplayer.scene=scene;f.save(initial);
+ const draft=await f.room.generate();
+ assert.equal(draft.incomplete,true);
+ assert.equal(f.room.status().room.narration.canContinue,true);
+ await f.reopen();
+ assert.deepEqual(f.state.multiplayer.scene,scene);
+ assert.equal(f.room.status().room.narration.canContinue,true);
+
+ const padded=f.state;
+ padded.multiplayer.scene={...scene,time:'',weather:'',notes:'',stats:[]};f.save(padded);
+ assert.equal(f.room.status().room.narration.canContinue,true,'A previously opened save may already have the defaults');
+ f.save({...padded,multiplayer:{...padded.multiplayer,scene:{...padded.multiplayer.scene,location:'Другое место'}}});
+ assert.equal(f.room.status().room.narration.canContinue,false,'A real scene change still invalidates the draft');
+ f.save(padded);
+
+ const complete=await f.room.generate({continueMessageId:draft.message.id});
+ assert.equal(complete.incomplete,false);
+ assert.equal(complete.message.id,draft.message.id);
+ assert.ok(complete.message.content.startsWith(draft.message.content));
+ assert.equal(f.state.multiplayer.messages.filter(m=>m.id===draft.message.id).length,1);
+});
+
+test('Changed scene fields block model continuation, and a manually accepted stale draft cannot be regenerated',async t=>{
+ const f=await fixture(t,()=>({text:'За дверью раздаётся ',eof:true}),{mode:'custom'});
+ const initial=f.state;
+ initial.multiplayer.scene={location:'Архив',time:'Сумерки',weather:'Дождь',notes:'Дверь закрыта.',stats:[],autoUpdate:false};
+ f.save(initial);
+ await assert.rejects(f.room.generate(),/Поток ответа прервался/);
+ const draft=f.state,partial=draft.multiplayer.messages.at(-1),before=f.calls.length;
+ assert.equal(f.room.status().room.narration.canContinue,true);
+
+ const equivalent=structuredClone(draft);
+ equivalent.multiplayer.scene=Object.fromEntries(Object.entries(draft.multiplayer.scene).reverse());
+ f.save(equivalent);
+ assert.equal(f.room.status().room.narration.canContinue,true,'Property order is not a change to the scene');
+ for(const patch of [{location:'Башня'},{time:'Утро'},{weather:'Метель'},{notes:'Дверь открыта.'},{stats:[{name:'Тревога',value:2}]}]){
+  const altered=structuredClone(draft);
+  Object.assign(altered.multiplayer.scene,patch);
+  f.save(altered);
+  assert.equal(f.room.status().room.narration.canContinue,false,JSON.stringify(patch));
+  await assert.rejects(f.room.generate({continueMessageId:partial.id}),error=>error.status===409&&/Контекст раунда изменён/u.test(error.message));
+  assert.equal(f.calls.length,before);
+  assert.deepEqual(f.state.multiplayer.messages.at(-1),partial);
+  assert.deepEqual(f.state.multiplayer.tactical,altered.multiplayer.tactical);
+ }
+
+ f.room.editMessage(partial.id,'За дверью звенит старый колокол.');
+ const accepted=await f.room.generate({acceptMessageId:partial.id});
+ assert.equal(accepted.accepted,true);
+ assert.equal(accepted.message.id,partial.id);
+ assert.equal(f.state.multiplayer.tactical.round,draft.multiplayer.tactical.round+1);
+ assert.equal(f.room.status().room.regeneration,undefined,'A stale model snapshot must not become valid after manual acceptance');
+ await assert.rejects(f.room.generate({regenerateMessageId:partial.id}),error=>error.status===409);
+ assert.equal(f.calls.length,before);
+});
+
+test('A saved D&D draft never adopts scene changes made while the model is writing or disconnecting',async t=>{
+ for(const eof of [false,true])await t.test(eof?'provider disconnects':'provider finishes',async sub=>{
+  let start,release;
+  const started=new Promise(resolve=>{start=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+  let calls=0;
+  const f=await fixture(sub,async()=>{
+   if(++calls===1)return {text:'Страж поднял фонарь. ',eof:true};
+   start();
+   await gate;
+   return {text:'Тени старого архива дрогнули.',eof,reason:eof?undefined:'stop'};
+  });
+  await assert.rejects(f.room.generate(),/Поток ответа прервался/);
+  const draft=f.state,partial=draft.multiplayer.messages.at(-1),hash=draft.multiplayer.narration.contextHash;
+  const rejected=assert.rejects(f.room.generate({continueMessageId:partial.id}),error=>error.status===409&&/Контекст раунда изменён/u.test(error.message));
+  await started;
+  const moved=f.state;
+  moved.multiplayer.scene.location='Башня';
+  f.save(moved);
+  release();
+  await rejected;
+  const room=f.state.multiplayer;
+  assert.equal(room.scene.location,'Башня');
+  assert.equal(room.narration.contextHash,hash);
+  assert.equal(f.room.status().room.narration.canContinue,false);
+  assert.equal(room.messages.at(-1).content,partial.content);
+  assert.deepEqual(room.tactical,draft.multiplayer.tactical);
+  await assert.rejects(f.room.generate({continueMessageId:partial.id}),error=>error.status===409);
+  assert.equal(calls,2);
+ });
+});
+
+test('Muting a connected D&D guest during continuation leaves the scene and answer valid',async t=>{
+ let start,release,calls=0;
+ const started=new Promise(resolve=>{start=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+ const f=await fixture(t,async()=>{
+  if(++calls===1)return {text:'Страж поднял фонарь. ',eof:true};
+  start();
+  await gate;
+  return {text:'Он осветил лестницу.',reason:'stop'};
+ },{npc:true});
+ t.after(release);
+ const guest=createMultiplayerClient({getState:()=>({personas:[persona]})});
+ t.after(()=>guest.leave());
+ const status=f.room.status(),joined=await guest.join({url:'http://127.0.0.1:'+status.port+'/play?code='+status.code,personaId:persona.id,name:'Гость'});
+ await assert.rejects(f.room.generate(),/Поток ответа прервался/);
+ const before=f.state.multiplayer,id=before.narration.messageId;
+ const resumed=f.room.generate({continueMessageId:id});
+ resumed.catch(()=>{});
+ await started;
+ f.room.moderate(joined.selfId,'mute');
+ assert.deepEqual(f.state.multiplayer.scene,before.scene);
+ release();
+ const result=await resumed;
+ assert.equal(result.incomplete,false);
+ assert.equal(result.message.id,id);
+ assert.equal(result.message.content,'Страж поднял фонарь. Он осветил лестницу.');
+ assert.equal(f.calls.filter(c=>c.messages[0].content.includes('You control only this NPC')).length,1);
+ const game=f.state.multiplayer.tactical,sheet=game.actors.find(a=>a.id===joined.selfId);
+ assert.equal(sheet.turnUnavailable,true);
+ assert.equal(sheet.hp,before.tactical.actors.find(a=>a.id===joined.selfId).hp);
+ assert.ok(!game.order.includes(joined.selfId));
+});
+
+test('An older draft survives a change in guest availability after reopening',async t=>{
+ let calls=0;
+ const f=await fixture(t,()=>++calls===1?{text:'Страж поднял фонарь. ',eof:true}:{text:'Свет упал на лестницу.',reason:'stop'});
+ await assert.rejects(f.room.generate(),/Поток ответа прервался/);
+ const stored=f.state,room=stored.multiplayer,record=room.narration;
+ const actor=room.tactical.actors.find(a=>a.id==='host');
+ actor.turnUnavailable=true;
+ record.contextHash=narrationContextHash(room,record.messageId,{includeTurnAvailability:true});
+ const legacyHash=record.contextHash;
+ f.save(stored);
+ await f.reopen();
+ assert.equal(f.room.status().room.narration.canContinue,true);
+ assert.notEqual(f.state.multiplayer.narration.contextHash,legacyHash);
+ const updated=f.state,restored=updated.multiplayer;
+ delete restored.tactical.actors.find(a=>a.id==='host').turnUnavailable;
+ f.save(updated);
+ assert.equal(f.room.status().room.narration.canContinue,true);
+ const changed=structuredClone(updated);
+ changed.multiplayer.scene.location='Другая локация';
+ f.save(changed);
+ assert.equal(f.room.status().room.narration.canContinue,false);
+ await assert.rejects(f.room.generate({continueMessageId:record.messageId}),error=>error.status===409);
+ assert.equal(calls,1);
+ f.save(updated);
+ const result=await f.room.generate({continueMessageId:record.messageId});
+ assert.equal(result.message.content,'Страж поднял фонарь. Свет упал на лестницу.');
+ assert.equal(calls,2);
 });

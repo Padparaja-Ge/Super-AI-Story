@@ -351,6 +351,7 @@ export function createApp({ dataDir = defaultDataDir, store: suppliedStore, tran
   app.use('/api', (req, res) => res.status(404).json({ error: 'Метод API не найден.' }));
   const dist = path.join(projectRoot, 'dist');
   app.use(express.static(dist, { index: false }));
+  app.use(['/assets','/brand','/dnd-visuals','/fanfic-templates','/room-media-runtime.js','/room-media.css'], (_req,res)=>res.sendStatus(404));
   app.get('/{*path}', (req, res) => {
     if (fs.existsSync(path.join(dist, 'index.html'))) res.sendFile('index.html', {root:dist});
     else res.status(503).type('text/plain').send('SAS: интерфейс ещё не собран. Выполните npm run build или используйте npm run dev.');

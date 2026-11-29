@@ -233,3 +233,26 @@ test('D&D drops the connection mid-preparation, rejects the stale work, then rol
  assert.equal(calls,2);
  assert.equal(f.state.multiplayer.tactical.order[f.state.multiplayer.tactical.turn],first.id);
 });
+
+test('A completed empty response publishes the bound dialogue outcome and advances the turn without rerolling',async t=>{
+ for(const narration of ['', '[SAS_DIALOGUE: Бог] Назовёшь другую цену?']){
+  const f=await multiplayerFixture(t,{narration,reply:decision({checkType:'charisma'})}),s=f.state,r=s.multiplayer;
+  r.messages.push({id:'npc-offer',role:'assistant',content:'Торговец говорит: «За подсказку прошу 50 золотых».',createdAt:new Date(Date.now()-5000).toISOString()});
+  r.dialogueOffers=[{id:'trade',targetId:'host',targetName:'Бог',fromName:'Торговец',fromId:'',prompt:'За подсказку прошу 50 золотых',priceGold:50,round:r.tactical.round}];
+  f.save(s);
+  const prepared=await f.room.act({action:'dialogueReply',offerId:'trade',choice:'custom',text:'Я прошу назвать цену поменьше, а пока не плачу.',checkType:'charisma'});
+  const reply=f.state.multiplayer.messages.at(-1);
+  assert.equal(prepared.challenge.messageId,reply.id);
+  await withD20(6,()=>f.room.act({action:'check',challengeId:prepared.challenge.id}));
+  const before=f.state.multiplayer.tactical,inventory=before.actors.find(a=>a.id==='host').inventory;
+  await f.room.act({action:'end'});
+  const result=await f.room.generate(),after=f.state.multiplayer.tactical;
+  assert.equal(result.incomplete,false);
+  assert.match(result.message.content,/отказывается снизить цену/u);
+  assert.equal(after.round,before.round+1);
+  assert.equal(after.log.filter(e=>e.calculation?.kind==='check').length,1);
+  assert.deepEqual(after.actors.find(a=>a.id==='host').inventory,inventory);
+  assert.ok(f.state.multiplayer.contextReport.checks.outcomes.some(outcome=>outcome.applicable&&outcome.messageId===reply.id&&outcome.roll===6));
+  assert.deepEqual(f.state.multiplayer.contextReport.narrationReview,{reviewed:true,repaired:true});
+ }
+});

@@ -39,7 +39,7 @@ export function createRoomMediaController(options){
   music.addEventListener('loadedmetadata',synchronize);music.addEventListener('error',()=>report('Не удалось прочитать музыку комнаты. Проверьте доступность хоста и формат файла.'));
   music.addEventListener('timeupdate',()=>{if(Date.now()-lastUi>500){lastUi=Date.now();onChange();}});
   driftTimer=setInterval(synchronize,2500);
-  function setPlaybackEnabled(value){playbackEnabled=!!value;autoplayBlocked=false;error='';if(value){audioContext?.resume().catch(()=>{});for(const entry of peers.values())safePlay(entry.audio);}synchronize();onChange();}
+  function setPlaybackEnabled(value){playbackEnabled=!!value;autoplayBlocked=false;error='';if(value){audioContext?.resume().catch(()=>{});for(const entry of peers.values())if(entry.audio.srcObject)safePlay(entry.audio);}synchronize();onChange();}
   function setSettings(next){
     settings=normalizeVoiceSettings({...settings,...next});
     if(isForced(selfId))settings.muted=true;
@@ -58,7 +58,7 @@ export function createRoomMediaController(options){
   const blur=()=>setPushHeld(false);
   globalThis.addEventListener('keydown',keyDown);globalThis.addEventListener('keyup',keyUp);globalThis.addEventListener('blur',blur);
   const visibility=()=>{if(document.visibilityState==='hidden')setPushHeld(false);};document.addEventListener('visibilitychange',visibility);
-  function closePeer(id){const entry=peers.get(id);if(!entry)return;clearTimeout(entry.restartTimer);entry.pc.ontrack=null;entry.pc.onicecandidate=null;entry.pc.onnegotiationneeded=null;entry.pc.onconnectionstatechange=null;entry.pc.onicecandidateerror=null;entry.pc.close();entry.audio.pause();entry.audio.srcObject=null;peers.delete(id);}
+  function closePeer(id){const entry=peers.get(id);if(!entry)return;clearTimeout(entry.restartTimer);entry.pc.ontrack=null;for(const track of entry.audio.srcObject?.getAudioTracks()||[])track.onunmute=null;entry.pc.onicecandidate=null;entry.pc.onnegotiationneeded=null;entry.pc.onconnectionstatechange=null;entry.pc.onicecandidateerror=null;entry.pc.close();entry.audio.pause();entry.audio.srcObject=null;peers.delete(id);}
   function peerFor(id){
     if(peers.has(id))return peers.get(id);
     let pc;try{pc=new RTCPeerConnection({iceServers:media.voice?.iceServers||[],iceTransportPolicy:'all'});}catch{throw Error('Неверные настройки STUN/TURN. Проверьте адреса; для TURN нужны логин и пароль. В локальной сети и Radmin VPN можно оставить список пустым.');}const audio=new Audio();audio.autoplay=true;audio.volume=settings.voiceVolume;
@@ -66,10 +66,12 @@ export function createRoomMediaController(options){
     if(audio.setSinkId&&settings.outputDevice)audio.setSinkId(settings.outputDevice).catch(()=>{});
     const entry={pc,audio,remoteSession:media.voice?.participants?.find(p=>p.id===id)?.session||'',makingOffer:false,ignoreOffer:false,isSettingRemoteAnswerPending:false,polite:selfId>id,pendingCandidates:[],queue:Promise.resolve(),restarts:0,restartTimer:null};peers.set(id,entry);
     for(const track of processedStream.getAudioTracks())pc.addTrack(track,processedStream);
-    pc.ontrack=event=>{if(event.track.kind!=='audio'){event.track.stop();return;}audio.srcObject=event.streams[0]||new MediaStream([event.track]);safePlay(audio);};
+    pc.ontrack=event=>{if(event.track.kind!=='audio'){event.track.stop();return;}audio.srcObject=event.streams[0]||new MediaStream([event.track]);
+      event.track.onunmute=()=>{if(peers.get(id)===entry&&audio.paused)safePlay(audio);};
+      safePlay(audio);};
     pc.onicecandidate=event=>{if(event.candidate)void send({action:'signal',target:id,signal:{candidate:event.candidate.toJSON()}}).catch(e=>report(e.message));};
     pc.onnegotiationneeded=async()=>{try{entry.makingOffer=true;await pc.setLocalDescription();if(joined&&peers.get(id)===entry)await send({action:'signal',target:id,signal:{description:pc.localDescription.toJSON()}});}catch(e){if(pc.signalingState!=='closed')report('Голосовая связь: '+e.message);}finally{entry.makingOffer=false;}};
-    const restart=()=>{if(pc.signalingState==='closed'||['connected','closed'].includes(pc.connectionState))return;if(entry.restarts++<2){if(selfId<id)pc.restartIce();}else report('Голос не соединился после повторных попыток. В Radmin VPN проверьте доступ SAS через брандмауэр на обоих компьютерах; для разных сетей может потребоваться TURN.');};
+    const restart=()=>{if(pc.signalingState==='closed'||['connected','closed'].includes(pc.connectionState))return;if(entry.restarts++<2){if(selfId<id||pc.connectionState==='failed')pc.restartIce();}else report('Голос не соединился после повторных попыток. В Radmin VPN проверьте доступ SAS через брандмауэр на обоих компьютерах; для разных сетей может потребоваться TURN.');};
     pc.onconnectionstatechange=()=>{clearTimeout(entry.restartTimer);if(pc.connectionState==='connected'){entry.restarts=0;error='';}else if(['failed','disconnected'].includes(pc.connectionState))entry.restartTimer=setTimeout(restart,pc.connectionState==='failed'?500:3000);onChange();};
     pc.onicecandidateerror=()=>{onChange();};
     return entry;

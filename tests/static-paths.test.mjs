@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import express from 'express';
 import {startWebServer} from '../server/web.mjs';
+import {readCore} from '../server/shared-core.mjs';
 import {createComfyRouter} from '../server/comfy.mjs';
 
 test('Web index and SPA routes work when the application directory contains hidden parents',async t=>{
@@ -16,6 +17,17 @@ test('Web index and SPA routes work when the application directory contains hidd
  t.after(async()=>{await web.close();await fs.rm(dir,{recursive:true,force:true,maxRetries:3});});
  for(const route of ['/','/fanfic/episode']){const response=await fetch(`http://127.0.0.1:${web.port}${route}`);assert.equal(response.status,200);assert.equal(await response.text(),html);}
  const asset=await fetch(`http://127.0.0.1:${web.port}/assets/main.js`);assert.equal(asset.status,200);assert.match(await asset.text(),/sasReady/);
+ const core=readCore(path.join(dir,'data'));
+ assert.ok(core?.port);
+ for(const port of [web.port,core.port]){
+  for(const pathname of ['/assets/missing.js','/fanfic-templates/missing.webp','/dnd-visuals/missing.glb']){
+   const res=await fetch(`http://127.0.0.1:${port}${pathname}`);
+   assert.equal(res.status,404,pathname);assert.doesNotMatch(await res.text(),/<title>/i);
+  }
+ }
+ const apiNotFound=await fetch(`http://127.0.0.1:${web.port}/api/no-such-endpoint`);
+ assert.equal(apiNotFound.status,404);
+ assert.match(apiNotFound.headers.get('content-type'),/application\/json/);
 });
 
 test('Stored images can be served from a data directory with hidden parents',async t=>{

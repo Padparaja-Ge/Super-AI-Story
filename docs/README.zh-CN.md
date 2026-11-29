@@ -6,7 +6,7 @@
 
 SAS 将角色卡、玩家人设、世界设定、记忆、插图和语音朗读整合在一个本地工作空间中。你可以使用自己的 GGUF 模型、连接兼容 API，或邀请朋友加入同一个故事。
 
-[下载 Windows 版 SAS 0.9.12](https://github.com/Padparaja-Ge/Super-AI-Story/releases/download/v0.9.12/SAS-Windows-0.9.12.zip) · [所有版本](https://github.com/Padparaja-Ge/Super-AI-Story/releases) · [使用指南](USER-GUIDE.md)
+[下载 Windows 版 SAS 0.9.13](https://github.com/Padparaja-Ge/Super-AI-Story/releases/download/v0.9.13/SAS-Windows-0.9.13.zip) · [所有版本](https://github.com/Padparaja-Ge/Super-AI-Story/releases) · [使用指南](USER-GUIDE.md)
 
 ## 主要功能
 
@@ -23,11 +23,11 @@ SAS 将角色卡、玩家人设、世界设定、记忆、插图和语音朗读�
 
 ## 在 Windows 上安装
 
-1. 下载适用于 Windows 10/11 x64 的 **SAS-Windows-0.9.12.zip**。
+1. 下载适用于 Windows 10/11 x64 的 **SAS-Windows-0.9.13.zip**。
 2. 将整个压缩包解压到单独的文件夹，运行 **SAS.exe**。<code>app/</code> 和 <code>engines/</code> 必须保留在同一目录下。
 3. 在“设置 → 模型与 API”中选择 GGUF 模型或配置 API。
 
-成品包不需要 Node.js，也无需自行编译。较小的 **SAS-Start-0.9.12.zip** 会在运行 <code>Start-SAS.cmd</code> 时下载并安装相同的成品包，因此需要联网。对话模型、嵌入模型和 ComfyUI 需单独选择。
+成品包不需要 Node.js，也无需自行编译。较小的 **SAS-Start-0.9.13.zip** 会在运行 <code>Start-SAS.cmd</code> 时下载并安装相同的成品包，因此需要联网。对话模型、嵌入模型和 ComfyUI 需单独选择。
 
 浏览器模式使用 <code>Start-SAS-Web.cmd</code>，默认地址为 **http://127.0.0.1:3212**。<code>Stop-SAS-Web.cmd</code> 停止服务器，<code>Repair-SAS.cmd</code> 检查和恢复程序文件。更新前请先备份数据。
 

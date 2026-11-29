@@ -11,7 +11,7 @@ const entityTypes=new Set(['npc','location','spell','item','lore','quest']);
 const narrative=m=>['user','assistant'].includes(m.role)&&!m.kind&&!m.interrupted&&m.continuationStatus!=='incomplete'&&m.content?.trim();
 const cleanTags=value=>Array.isArray(value)?value.filter(v=>typeof v==='string').map(v=>v.slice(0,100)):[];
 const trimQuery=(text,limit)=>text.length<=limit?text:text.slice(0,Math.floor(limit*.65))+' '+text.slice(-Math.floor(limit*.35));
-function currentPosts(chat){let start=chat.messages.length;while(start>0&&chat.messages[start-1].role!=='assistant')start--;return chat.messages.slice(start).filter(m=>m.role==='user'&&!['engine','dice','image'].includes(m.kind));}
+function currentPosts(chat){let start=chat.messages.length;while(start>0&&chat.messages[start-1].role!=='assistant')start--;return chat.messages.slice(start).filter(m=>m.role==='user'&&!['engine','dice','image','dialogue-choice'].includes(m.kind));}
 function defaultDocuments(chat){return chat.messages.map((m,index)=>({messageId:m.id,index,role:m.role,messageKind:m.kind,text:m.content}));}
 export function gameMemoryPolicy(chat){
  const requested=chat.memorySettings?.memoryMode||'hybrid',mode=modes.has(requested)?requested:'off';
@@ -30,7 +30,7 @@ function sourceDescriptors(state,chat,policy,documents,posts,{archive=false,rece
   if(!selected.has(book.id)||book.enabled===false||Number(chat.memorySettings?.loreBudget)===0)continue;
   for(const entry of book.entries||[]){
    if(entry.enabled===false||!entry.content?.trim())continue;
-   descriptors.push({id:`lore:${book.id}:${entry.id}`,text:entry.content,metadata:{source:`Лорбук «${book.name||book.id}» · ${entry.name||entry.id}`,scope,kind:'lore',name:entry.name||book.name,tags:[...cleanTags(book.tags),...cleanTags(entry.tags),...(entry.constant?['pinned']:[])],vectorized:entry.vectorized===true,priority:Number(entry.priority)||0,bookId:book.id,entryId:entry.id,...(entityTypes.has(entry.type)?{type:entry.type}:{})}});
+   descriptors.push({id:`lore:${book.id}:${entry.id}`,text:entry.content,metadata:{source:`Лорбук «${book.name||book.id}» · ${entry.name||entry.id}`,scope,kind:'lore',...(entry.origin==='scenario'||entry.origin==='reference'?{origin:entry.origin}:{}),name:entry.name||book.name,tags:[...cleanTags(book.tags),...cleanTags(entry.tags),...cleanTags(entry.keys).filter(key=>key.trim().toLowerCase()!=='pinned'),...(entry.constant?['pinned']:[])],vectorized:entry.vectorized===true,priority:Number(entry.priority)||0,bookId:book.id,entryId:entry.id,...(entityTypes.has(entry.type)?{type:entry.type}:{})}});
   }
  }
  if(policy.memory){
@@ -49,8 +49,8 @@ function sourceDescriptors(state,chat,policy,documents,posts,{archive=false,rece
   const allowed=new Set(archive?chat.messages.map(message=>message.id):documents(chat).map(doc=>doc.messageId));
   for(const id of protectedIds)allowed.delete(id);
   for(const [index,m]of chat.messages.entries()){
-   if(!allowed.has(m.id)||m.interrupted||m.continuationStatus==='incomplete'||['dice','image'].includes(m.kind)||!['user','assistant'].includes(m.role)||!m.content?.trim()||m.kind==='engine'&&m.round===chat.gameRound)continue;
-   descriptors.push({id:'source:'+m.id,text:m.content,metadata:{source:m.kind==='engine'?'Подтверждённое событие движка':m.role==='assistant'?'Архив: ответ ведущего':'Архив: намерение игрока',scope,kind:'source',messageId:m.id,messageKind:m.kind,role:m.role,index,tags:[],vectorized:policy.vectors}});
+   if(!allowed.has(m.id)||m.kind==='dialogue-choice'&&protectedIds.has(m.decisionMessageId)||m.dialogue?.type==='reply'||m.interrupted||m.continuationStatus==='incomplete'||['dice','image','archive-lookup'].includes(m.kind)||!['user','assistant'].includes(m.role)||!m.content?.trim()||m.kind==='engine'&&m.round===chat.gameRound)continue;
+   descriptors.push({id:'source:'+m.id,text:m.content,metadata:{source:m.kind==='dialogue-choice'?'Подтверждённый выбор игрока':m.kind==='engine'?'Подтверждённое событие движка':m.role==='assistant'?'Архив: ответ ведущего':'Архив: намерение игрока',scope,kind:'source',messageId:m.id,messageKind:m.kind,role:m.role,index,tags:[],vectorized:policy.vectors}});
   }
  }
  return descriptors;

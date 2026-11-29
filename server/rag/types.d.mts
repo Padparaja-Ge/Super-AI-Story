@@ -1,5 +1,6 @@
 export type EntityType = 'npc' | 'location' | 'spell' | 'item' | 'lore' | 'quest';
 export interface ChunkMetadata {
+    origin?: 'reference' | 'scenario';
     type: EntityType;
     name?: string;
     tags: string[];
@@ -20,7 +21,7 @@ export interface ChunkMetadata {
     entryId?: string;
     memoryId?: string;
     messageKind?: string;
-    evidenceStatus?: 'engine' | 'approved-prose' | 'narration' | 'reference';
+    evidenceStatus?: 'engine' | 'approved-prose' | 'narration' | 'reference' | 'decision';
     evidenceConflict?: boolean;
     automatic?: boolean;
     tokenization?: 'native' | 'approximate';

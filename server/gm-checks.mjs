@@ -61,8 +61,11 @@ export async function planPlayerCheck({state,chat,room,actor,request,getSecret,s
 // or client-supplied DC is part of this contract.
 export function commitPlayerCheck(game,plan){
  if(plan.existingId){const c=game.challenges?.find(c=>c.id===plan.existingId);if(!c)throw new Error('Задание проверки изменилось.');return c;}
- const {attempt,ability,decision:d}=plan,targetId=attempt.targetId||d.targetId||'';
- const target=game.actors.find(a=>a.id===targetId),subjectName=target?.name||text(d.subjectName,120);
+ const {attempt,ability,decision:d}=plan;
+ const guessedTarget=game.actors.find(a=>a.id===d.targetId);
+ const targetId=attempt.targetId||(!guessedTarget?.player?guessedTarget?.id:'')||'';
+ const target=game.actors.find(a=>a.id===targetId),suggestedName=text(d.subjectName,120);
+ const subjectName=target?.name||(game.actors.some(a=>a.player&&exactName(a.name)===exactName(suggestedName))?'':suggestedName);
  let subject;
  if(!target&&subjectName&&d.subjectKind!=='none'){
   const scope=plan.scope||'';

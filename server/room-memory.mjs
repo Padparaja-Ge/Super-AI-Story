@@ -41,8 +41,10 @@ function gameRoomChat(room,base){
  const migrated=new Map(),project=gameIdentityProjector(room);
  const messages=(room.messages||[]).filter(m=>!['image','image-unavailable'].includes(m.kind)&&!m.interrupted&&m.continuationStatus!=='incomplete').map(m=>{
   if(m.role!=='user'){
-   const renamed=project.source(m.content);
-   migrated.set(m.id,{oldHash:fingerprint(m.role+'\n'+m.content),hash:fingerprint(m.role+'\n'+renamed.content),offset:renamed.offset});
+   const prefix=typeof m.archiveLookup==='string'?m.archiveLookup+'\n\n':'';
+   const hasLookup=!!prefix&&m.content.startsWith(prefix);
+   const renamed=project.source(hasLookup?m.content.slice(prefix.length):m.content);
+   migrated.set(m.id,{oldHash:fingerprint(m.role+'\n'+m.content),hash:fingerprint(m.role+'\n'+renamed.content),offset:hasLookup?value=>renamed.offset(Math.max(0,value-prefix.length)):renamed.offset});
    return {...m,content:renamed.content};
   }
   const name=gamePersonaName(room,m),old=`${m.name||'Игрок'} (${m.personaName||m.name||'Игрок'}): ${m.content}`,content=`${name}: ${m.content}`;
@@ -54,17 +56,21 @@ function gameRoomChat(room,base){
   const offset=change.offset||(value=>value>=change.oldPrefix?value-change.oldPrefix+change.newPrefix:Math.min(value,change.newPrefix));
   return {...source,hash:change.hash,start:offset(source.start),end:offset(source.end)};
  })}:{})}));
+ const decisions=messages.filter(m=>m.role==='user'&&m.dialogue?.type==='reply'&&m.dialogue.prompt).map(m=>({
+  id:'dialogue-'+m.id,role:'user',kind:'dialogue-choice',createdAt:m.createdAt,decisionMessageId:m.id,
+  content:'Зафиксированный выбор игрока '+m.personaName+'. Предложение: «'+m.dialogue.prompt+'». Ответ: «'+m.content.slice(m.personaName.length+2)+'».',
+ }));
  const engine=(room.tactical?.eventArchive||[]).filter(e=>!['initiative','initiative-tie','challenge','check-difficulty'].includes(e.calculation?.kind)).map(e=>({id:'engine-'+e.id,role:'user',kind:'engine',name:'Движок',round:e.round,content:'Подтверждённый результат движка: '+e.text,createdAt:e.at}));
  const scene=room.scene||base.scene||{},names=value=>value.filter(v=>typeof v==='string').map(project);
  const questTitles=(Array.isArray(room.campaign?.quests)?room.campaign.quests:[]).filter(quest=>quest?.status==='active').slice(-3).map(quest=>quest.title);
  const sceneQuests=Array.isArray(scene.activeQuests)?scene.activeQuests:[room.storybook?.goal];
  const gameScene={currentLocation:project(scene.currentLocation??scene.location??''),presentNPCs:Array.isArray(scene.presentNPCs)?names(scene.presentNPCs):(room.tactical?.actors||[]).filter(a=>!a.player&&a.hp>0&&a.online!==false).map(a=>a.name),activeQuests:[...new Set(names([...questTitles,...sceneQuests]))]};
- return {...base,id:'room-'+room.id,mode:room.mode,memoryScope:room.mode,roomId:room.id,gameRound:room.tactical?.round,scene,gameScene,lorebookIds:[...(room.lorebookIds||base.lorebookIds||[])],summary:project(room.summary),memory,memorySettings:{...roomMemoryDefaults,...room.memorySettings,embeddingConnectionId:room.aiSettings?.embeddingConnectionId||'',embeddingModel:room.aiSettings?.embeddingModel||''},messages:[...messages,...engine].sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||'')))};
+ return {...base,id:'room-'+room.id,mode:room.mode,memoryScope:room.mode,roomId:room.id,gameRound:room.tactical?.round,scene,gameScene,lorebookIds:[...(room.lorebookIds||base.lorebookIds||[])],summary:project(room.summary),memory,memorySettings:{...roomMemoryDefaults,...room.memorySettings,embeddingConnectionId:room.aiSettings?.embeddingConnectionId||'',embeddingModel:room.aiSettings?.embeddingModel||''},messages:[...messages,...decisions,...engine].sort((a,b)=>String(a.createdAt||'').localeCompare(String(b.createdAt||'')))};
 }
 export function roundMessages(chat){
   let start=chat.messages.length;
   while(start>0&&chat.messages[start-1].role!=='assistant')start--;
-  return chat.messages.slice(start).filter(m=>m.role==='user'&&!['engine','dice','image'].includes(m.kind));
+  return chat.messages.slice(start).filter(m=>m.role==='user'&&!['engine','dice','image','dialogue-choice'].includes(m.kind));
 }
 const fingerprint=text=>crypto.createHash('sha256').update(text).digest('hex');
 const balanced=(text,limit)=>text.length<=limit?text:text.slice(0,Math.floor(limit*.7))+'\n[…]\n'+text.slice(-Math.floor(limit*.3));
@@ -88,7 +94,7 @@ export function extractiveProtocol(text,limit){
 export function sourceDocuments(chat){
   const recent=new Set(roundMessages(chat).map(m=>m.id));
   return chat.messages.flatMap((m,index)=>{
-    if(recent.has(m.id)||m.kind==='dice'||!['user','assistant'].includes(m.role)||!m.content?.trim())return [];
+    if(recent.has(m.id)||['dice','archive-lookup'].includes(m.kind)||!['user','assistant'].includes(m.role)||!m.content?.trim())return [];
     const docs=[];
     // Overlapping source excerpts retain details that a short summary can omit.
     for(let offset=0;offset<m.content.length;offset+=850)docs.push({id:`source:${m.id}:${offset}`,messageId:m.id,index,offset,role:m.role,messageKind:m.kind,kind:'source',text:m.content.slice(offset,offset+1100)});
@@ -102,7 +108,7 @@ export function createRoomMemory({getState,saveState,getSecret,embeddings,comple
     const protectedIds=new Set(roundMessages(chat).map(m=>m.id));
     for(const m of chat.messages.filter(m=>!protectedIds.has(m.id)&&['user','assistant'].includes(m.role)&&!m.kind).slice(-4))protectedIds.add(m.id);
     const byId=new Map(chat.messages.map(m=>[m.id,m]));
-    return pendingMemory(chat).filter(p=>!protectedIds.has(p.id)&&!['dice','image'].includes(byId.get(p.id)?.kind)&&!(byId.get(p.id)?.kind==='engine'&&byId.get(p.id)?.round===chat.gameRound));
+    return pendingMemory(chat).filter(p=>!protectedIds.has(p.id)&&!['dice','image','archive-lookup','dialogue-choice'].includes(byId.get(p.id)?.kind)&&!(byId.get(p.id)?.kind==='engine'&&byId.get(p.id)?.round===chat.gameRound));
   }
   async function summarizeGame(id,{signal,onProgress=()=>{}}={}){
     const initial=find(getState(),id);if(!initial)throw new Error('История комнаты удалена.');

@@ -15,7 +15,7 @@ const binary=Buffer.from('MZ-SAS-TEST-CLOUDFARED-NOT-AN-EXECUTABLE'),digest=cryp
 function release(overrides={}){return {tag_name:'2026.10.0',assets:[{name:'cloudflared-windows-amd64.exe',size:binary.length,digest:'sha256:'+digest,state:'uploaded',browser_download_url:'https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-windows-amd64.exe',...overrides}]};}
 async function fixture(t,extra={}){
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'sas-network-091-')),requests=[],spawns=[],room={running:true,port:34567,room:{id:'room-private'},code:'DO-NOT-BROADCAST',url:'http://127.0.0.1:9999/CORE-API'};
-  const network=createRoomNetwork({dataDir,getRoom:()=>room,platform:'win32',arch:'x64',startTimeoutMs:200,roomCheckMs:20,fetchImpl:async url=>{requests.push(url);return url.includes('api.github.com')?Response.json(release()):new Response(binary);},spawnImpl:(executable,args,options)=>{const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.exitCode=null;child.kill=()=>{if(child.exitCode!=null)return;child.exitCode=0;queueMicrotask(()=>child.emit('exit',0));};spawns.push({executable,args,options,child});setTimeout(()=>child.stderr.write('Tunnel ready https://test-sas-room.trycloudflare.com\n'),10);return child;},...extra});await network.ready;t.after(async()=>{await network.close();await fs.rm(dataDir,{recursive:true,force:true});});return {network,dataDir,requests,spawns,room};
+  const network=createRoomNetwork({dataDir,getRoom:()=>room,platform:'win32',arch:'x64',startTimeoutMs:200,roomCheckMs:20,fetchImpl:async url=>{requests.push(url);return url.endsWith('/room-info')?Response.json({sasRoom:1,id:room.room.id}):url.includes('api.github.com')?Response.json(release()):new Response(binary);},spawnImpl:(executable,args,options)=>{const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.exitCode=null;child.kill=()=>{if(child.exitCode!=null)return;child.exitCode=0;queueMicrotask(()=>child.emit('exit',0));};spawns.push({executable,args,options,child});setTimeout(()=>child.stderr.write('Tunnel ready https://test-sas-room.trycloudflare.com\n'),10);return child;},...extra});await network.ready;t.after(async()=>{await network.close();await fs.rm(dataDir,{recursive:true,force:true});});return {network,dataDir,requests,spawns,room};
 }
 
 test('network manager is inert until install/start, verifies official digest and exposes ONLY the room server',async t=>{
@@ -53,4 +53,21 @@ test('diagnosis uses bounded /room-info request without code/token, validates SA
 test('LAN discovery advertises only name/mode/public port with nonce, no code or private API and closes cleanly',async t=>{
   const room={running:true,port:3213,name:'Таверна',room:{id:'room-123',mode:'dnd'},code:'ULTRA-SECRET',url:'http://127.0.0.1:3212/private-api'},discovery=createRoomDiscovery({getRoom:()=>room,port:0,interfaces:()=>({})});t.after(()=>discovery.close());assert.equal(discovery.status().listening,false);await discovery.listen();const found=await discovery.scan({timeoutMs:320});assert.ok(found.some(item=>item.id==='room-123'&&item.port===3213));assert.doesNotMatch(JSON.stringify(found),/ULTRA-SECRET|private-api|3212/);assert.ok(found.every(item=>!item.url.includes('code=')&&item.url.includes('room=room-123')));await discovery.close();assert.equal(discovery.status().listening,false);
   assert.ok(broadcastAddresses({Ethernet:[{family:'IPv4',address:'192.168.10.40',netmask:'255.255.255.0',internal:false}]}).includes('192.168.10.255'));
+});
+
+test('Quick Tunnel hostname is not shared until the correct SAS room answers through it',async t=>{
+ let attempts=0;
+ const {network,room}=await fixture(t,{startTimeoutMs:2200,fetchImpl:async url=>{
+  if(url.includes('api.github.com'))return Response.json(release());
+  if(!url.endsWith('/room-info'))return new Response(binary);
+  attempts++;
+  return attempts===1?new Response(null,{status:502}):attempts===2?Response.json({sasRoom:1,id:'wrong-room'}):Response.json({sasRoom:1,id:room.room.id});
+ }});
+ await network.install();
+ const starting=network.start();
+ for(let i=0;i<100&&attempts===0;i++)await delay(10);
+ assert.equal(network.status().tunnel.state,'starting');
+ assert.equal(network.status().tunnel.url,'');
+ assert.equal((await starting).tunnel.state,'running');
+ assert.equal(attempts,3);
 });

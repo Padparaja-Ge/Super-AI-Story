@@ -32,14 +32,17 @@ import { emptyScene } from '../shared/defaults.mjs';
 import { RoomTurns } from './room-turns.mjs';
 import {historySummaries,selectRoomHistory,deleteRoomHistory} from './room-history.mjs';
 import { publicPersona } from './room-rewrite.mjs';
-import {archiveEvidenceInstruction} from './archive-evidence.mjs';
+import {archiveEvidenceInstruction,archiveLookupPlan} from './archive-evidence.mjs';
 import {createRoomMemory,roomChat,roomMemoryDefaults,roundMessages,extractiveProtocol} from './room-memory.mjs';
-import {fitNarrationPrompt,narrationContextHash,narrationReferencesHash,publicNarration,createNarrationContinuationJoiner} from './room-narration.mjs';
+import {fitNarrationPrompt,narrationContextHash,narrationReferencesHash,narrationSnapshotMatches,publicNarration,updateSavedNarrationContext,createNarrationContinuationJoiner} from './room-narration.mjs';
 import {publicRegeneration,cleanNarration,narrationFormatInstruction,narrationStops} from './room-narration.mjs';
 import {gameIdentityProjector} from './room-identities.mjs';
 import {planPlayerCheck,commitPlayerCheck,playerAttempt} from './gm-checks.mjs';
 import {recentGameContext,gameCheckContract,checkNarrationInstruction} from './gm-context.mjs';
-import {reviewGameNarration} from './gm-review.mjs';
+import {dndWorldAdventureBrief,dndWorldBookId,makeDndWorldBook,updateDndWorldBook} from '../shared/dnd-worlds.mjs';
+import {spendRoomGold} from './room-gold.mjs';
+import {extractDialogue,offerPlayerDialogue,pendingDialogue,recordGmDialogue,resolveDialogue} from './room-dialogue.mjs';
+import {guardGameNarration,reviewGameNarration} from './gm-review.mjs';
 import {budgetGameMessages,selectRagChunks} from './rag/budget.mjs';
 import {calculateTokenBudget} from './rag/tokens.mjs';
 import {generateStructuredNarration} from './gm-structured-narration.mjs';
@@ -74,16 +77,17 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
   const broadcast=data=>{for(const [socket,peer] of peers)if(peer.authenticated&&peer.admitted!==false)send(socket,data);};
   const media=createRoomMedia({getRoom:()=>roomData(),saveRoom:value=>{const state=getState();state.multiplayer.media=value;persist(state);},broadcast,deliver:(id,data)=>{for(const [socket,peer]of peers)if(peer.authenticated&&peer.admitted!==false&&peer.id===id)send(socket,data);},participants,dataDir});
   const requireRoom=()=>{if(!server?.listening)throw new Error('Сначала откройте комнату.');};
-  const metadata=()=>readSnapshot(state=>{
+  const metadata=(forHost=false)=>readSnapshot(state=>{
     const room=state.multiplayer||{},chat=state.chats.find(c=>c.id===room.chatId),character=state.characters.find(c=>c.id===chat?.characterId);
-    return {room:{lobby:lobbyState(),media:media.publicState(),backupError:backups.error(),autosaveEnabled:canAutoSave()&&roomAutosaveSettings(room.autosaveSettings).enabled,autosaveSettings:roomAutosaveSettings(room.autosaveSettings),corrections:(room.corrections||[]).slice(-50),avatars:Object.fromEntries(Object.entries(room.personas||{}).map(([id,p])=>[id,p.avatar||'✧'])),id:room.id,name:name||room.name,connectionId:room.connectionId,aiSettings:room.aiSettings||{},mode:room.mode||'roleplay',...(isGame(room)?{gmSettings:normalizeGmSettings(room.gmSettings),campaign:publicCampaign(room)}:{}),...(isBigRoom(room)?{cast:(room.cast||[]).map(id=>state.characters.find(c=>c.id===id)).filter(Boolean).map(c=>({id:c.id,name:c.name,subtitle:c.subtitle||'',avatar:c.avatar||'✧',color:c.color||''})),speakerId:room.speakerId||''}:{}),tactical:room.tactical?{...room.tactical,eventArchive:undefined,challengeArchive:undefined,checkSubjectArchive:undefined,checkSubjectArchiveCount:(room.tactical.checkSubjectArchive||[]).length,challengeArchiveCount:(room.tactical.challengeArchive||[]).length,eventCount:(room.tactical.eventArchive||room.tactical.log||[]).length}:undefined,storybook:room.storybook,gmError:room.gmError,narration:publicNarration(room,state),regeneration:publicRegeneration(room,state),memorySettings:{...roomMemoryDefaults,...room.memorySettings},memoryBlocks:roomMemory.validMemory(roomChat(room)).length,memoryProgress:room.memoryProgress,memoryWarning:room.memoryWarning,contextReport:room.contextReport,rulebooks:state.lorebooks.filter(b=>(room.rulebookIds||[]).includes(b.id)).map(b=>({id:b.id,name:b.name})),character:{id:isGame(room)?'':character?.id,name:isGame(room)?'AI Game Master':character?.name||'Ведущий'},scene:room.scene,lorebooks:state.lorebooks.filter(b=>(room.lorebookIds||[]).includes(b.id)).map(b=>({id:b.id,name:b.name}))},participants:participants(),turn:turns.status(actorIds()),generating:!!generation};
+    return {room:{lobby:lobbyState(),media:media.publicState(),backupError:backups.error(),autosaveEnabled:canAutoSave()&&roomAutosaveSettings(room.autosaveSettings).enabled,autosaveSettings:roomAutosaveSettings(room.autosaveSettings),corrections:(room.corrections||[]).slice(-50),avatars:Object.fromEntries(Object.entries(room.personas||{}).map(([id,p])=>[id,p.avatar||'✧'])),id:room.id,name:name||room.name,connectionId:room.connectionId,aiSettings:room.aiSettings||{},mode:room.mode||'roleplay',...(isGame(room)?{gmSettings:normalizeGmSettings(room.gmSettings),campaign:publicCampaign(room),worldTemplateId:room.worldTemplateId||'',worldBookId:forHost?room.worldBookId:undefined,dialogueOffers:pendingDialogue(room)}:{}),...(isBigRoom(room)?{cast:(room.cast||[]).map(id=>state.characters.find(c=>c.id===id)).filter(Boolean).map(c=>({id:c.id,name:c.name,subtitle:c.subtitle||'',avatar:c.avatar||'✧',color:c.color||''})),speakerId:room.speakerId||''}:{}),tactical:room.tactical?{...room.tactical,eventArchive:undefined,challengeArchive:undefined,checkSubjectArchive:undefined,checkSubjectArchiveCount:(room.tactical.checkSubjectArchive||[]).length,challengeArchiveCount:(room.tactical.challengeArchive||[]).length,eventCount:(room.tactical.eventArchive||room.tactical.log||[]).length}:undefined,storybook:room.storybook,gmError:forHost?room.gmError:undefined,narration:publicNarration(room,state,{includeError:forHost}),regeneration:publicRegeneration(room,state),memorySettings:{...roomMemoryDefaults,...room.memorySettings},memoryBlocks:roomMemory.validMemory(roomChat(room)).length,memoryProgress:room.memoryProgress,memoryWarning:room.memoryWarning,contextReport:room.contextReport,rulebooks:state.lorebooks.filter(b=>(room.rulebookIds||[]).includes(b.id)).map(b=>({id:b.id,name:b.name})),character:{id:isGame(room)?'':character?.id,name:isGame(room)?'AI Game Master':character?.name||'Ведущий'},scene:room.scene,lorebooks:state.lorebooks.filter(b=>(room.lorebookIds||[]).includes(b.id)).map(b=>({id:b.id,name:b.name}))},participants:participants(),turn:turns.status(actorIds()),generating:!!generation};
   });
   let lastMetadata='';
   const notify=()=>{if(!server?.listening)return;const data=metadata(),serialized=JSON.stringify(data);if(serialized!==lastMetadata){lastMetadata=serialized;broadcast({type:'participants',...data});for(const [socket,peer]of peers)if(peer.authenticated&&peer.admitted===false)send(socket,{type:'lobby-state',selfId:peer.id,admission:'pending',room:{id:roomData().id,name,mode:roomData().mode,lobby:lobbyState()}});}};
-  const status=()=>readSnapshot(state=>({mediaSignals:media.signals('host'),histories:historySummaries(state),running:!!server?.listening,...(isGame(roomData())?{questPlans:privateQuestPlans(roomData()),deadPersonaIds:campaignState(roomData()).deadPersonaIds}:{}),port,url,invitationUrls:server?.listening?invitationUrls(port,code).map(item=>({...item,url:item.url+'&room='+encodeURIComponent(roomData().id)})):[],code,name,...metadata(),hostPersonaId:hostPersona?.id,imageJobs:state.images.filter(i=>i.roomId===roomData().id&&i.status!=='done').map(i=>({id:i.id,status:i.status,error:i.error})),chatId:roomData().chatId,lorebookIds:roomData().lorebookIds||[],messages:messages(),participants:server?.listening?participants():[]}));
-  const append=message=>{
+  const status=()=>readSnapshot(state=>({mediaSignals:media.signals('host'),histories:historySummaries(state),running:!!server?.listening,...(isGame(roomData())?{questPlans:privateQuestPlans(roomData()),deadPersonaIds:campaignState(roomData()).deadPersonaIds}:{}),port,url,invitationUrls:server?.listening?invitationUrls(port,code).map(item=>({...item,url:item.url+'&room='+encodeURIComponent(roomData().id)})):[],code,name,...metadata(true),hostPersonaId:hostPersona?.id,imageJobs:state.images.filter(i=>i.roomId===roomData().id&&i.status!=='done').map(i=>({id:i.id,status:i.status,error:i.error})),chatId:roomData().chatId,lorebookIds:roomData().lorebookIds||[],messages:messages(),participants:server?.listening?participants():[]}));
+  const append=(message,updateRoom)=>{
     const state=getState();
     state.multiplayer={...state.multiplayer,name,messages:[...(state.multiplayer?.messages||[]),message]};
+    updateRoom?.(state.multiplayer,state);
     const keep=new Set(['host',...Object.keys(state.multiplayer.playerSessions||{}),...state.multiplayer.messages.map(m=>m.userId),...participants().map(p=>p.id)]);
     state.multiplayer.personas=Object.fromEntries(Object.entries(state.multiplayer.personas||{}).filter(([id])=>keep.has(id)));
     persist(state);broadcast({type:'message',message});
@@ -98,11 +102,12 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     if(isGame()&&roomData().tactical?.version===2){const g=roomData().tactical;if(g.phase!=='players'||g.order[g.turn]!==id)throw new Error('Ожидайте своего хода.');}else turns.assert(id,actorIds());
     return actor;
   };
-  const playerMessage=(id,raw)=>{
+  const playerMessage=(id,raw,dialogue,updateRoom)=>{
     const actor=canWrite(id),content=typeof raw==='string'?raw.trim():'';
     if(!content||content.length>8000)throw new Error('Длина сообщения: от 1 до 8000 символов.');
-    const message={id:crypto.randomUUID(),role:'user',userId:id,name:actor.name,personaName:actor.personaName,content,createdAt:new Date().toISOString()};
-    append(message);if(!isGame())turns.complete(id,actorIds());notify();return {message};
+    const characterName=isGame()?roomData().tactical?.actors?.find(sheet=>sheet.id===id)?.name:undefined;
+    const message={id:crypto.randomUUID(),role:'user',userId:id,name:actor.name,personaName:characterName||actor.personaName,content,...(dialogue?{dialogue}:{}),createdAt:new Date().toISOString()};
+    append(message,updateRoom);if(!isGame())turns.complete(id,actorIds());notify();return {message};
   };
   const dice=(id,sides=20)=>{
     const actor=canWrite(id);sides=Number(sides);
@@ -127,8 +132,17 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     const chat=isGame(room)?{id:'sas-gm',characterId:'sas-gm'}:bigRoom?{id:'bigroom',characterId:cast[0]}:state.chats.find(c=>c.id===chatId);if(!chat)throw new Error('Выберите персонажа ведущего.');
     const character=isGame(room)?gameCharacter:state.characters.find(c=>c.id===chat.characterId);if(!character)throw new Error('Карточка ведущего не найдена.');
     // Big room: room lorebooks are shared by every character; each character's own books are added per speaker.
-    const ids=options.lorebookIds??(bigRoom||chatId===room.chatId?room.lorebookIds:undefined)??(bigRoom?[]:character.lorebookIds)??[];
-    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||!state.lorebooks.some(b=>b.id===id)))throw new Error('Выберите существующие лорбуки комнаты.');
+    let ids=options.lorebookIds??(isGame(room)||bigRoom||chatId===room.chatId?room.lorebookIds:undefined)??(bigRoom?[]:character.lorebookIds)??[];
+    let worldTemplateId=room.worldTemplateId||'',worldBookId=room.worldBookId||dndWorldBookId(worldTemplateId),worldBook;
+    if(isGame(room)&&options.worldTemplateId!==undefined){
+      if(typeof options.worldTemplateId!=='string'||options.worldTemplateId&&!(worldBook=makeDndWorldBook(options.worldTemplateId)))throw new Error('Выберите существующий шаблон мира.');
+      if(!Array.isArray(ids))throw new Error('Выберите существующие лорбуки комнаты.');
+      ids=ids.filter(id=>id!==worldBookId);
+      if(worldBook&&worldTemplateId===options.worldTemplateId&&worldBookId&&state.lorebooks.some(book=>book.id===worldBookId))worldBook={...worldBook,id:worldBookId};
+      worldTemplateId=options.worldTemplateId;worldBookId=worldBook?.id||'';
+      if(worldBookId)ids.push(worldBookId);
+    }else if(worldTemplateId&&Array.isArray(ids)&&!ids.includes(worldBookId)){worldTemplateId='';worldBookId='';}
+    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||!state.lorebooks.some(b=>b.id===id)&&worldBook?.id!==id))throw new Error('Выберите существующие лорбуки комнаты.');
     if(options.weights!==undefined)turns.configure(options.weights,actorIds());
     const rulebookIds=options.rulebookIds??room.rulebookIds??[];if(!Array.isArray(rulebookIds)||rulebookIds.some(id=>!state.lorebooks.some(b=>b.id===id)))throw new Error('Выберите существующие рулбуки.');
     if(isGame(room)&&options.rules){
@@ -156,7 +170,12 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
       for(const [key,min,max] of [['summaryInterval',2,100],['memoryBudget',200,3000],['historyLimit',0,500],['loreBudget',0,12000]])if(m[key]!==undefined){if(!Number.isInteger(m[key])||m[key]<min||m[key]>max)throw new Error('Неверный лимит памяти.');memorySettings[key]=m[key];}
     }
     if(options.memorySettings?.memoryMode!==undefined){if(!['hybrid','summary','pinned','manual','full','off'].includes(options.memorySettings.memoryMode))throw new Error('Неверный режим памяти.');memorySettings.memoryMode=options.memorySettings.memoryMode;}
-    state.multiplayer={...room,...(gmSettings?{gmSettings}:{}),autosaveSettings:roomAutosaveSettings(options.autosaveSettings??room.autosaveSettings),aiSettings,memorySettings,connectionId:options.connectionId??room.connectionId,rulebookIds,chatId:bigRoom?'':chatId,lorebookIds:[...new Set(ids)],weights:{...turns.weights},...(bigRoom?{cast}:{})};
+    if(worldBookId&&worldTemplateId){
+      const index=state.lorebooks.findIndex(book=>book.id===worldBookId);
+      if(index<0&&worldBook)state.lorebooks.push(worldBook);
+      else if(index>=0)state.lorebooks[index]=updateDndWorldBook(state.lorebooks[index],worldTemplateId);
+    }
+    state.multiplayer={...room,...(gmSettings?{gmSettings,worldTemplateId,worldBookId}:{}),autosaveSettings:roomAutosaveSettings(options.autosaveSettings??room.autosaveSettings),aiSettings,memorySettings,connectionId:options.connectionId??room.connectionId,rulebookIds,chatId:bigRoom?'':chatId,lorebookIds:[...new Set(ids)],weights:{...turns.weights},...(bigRoom?{cast}:{})};
     persist(state);notify();return status();
   }
   function context() {
@@ -230,6 +249,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     const initial=getState();
     if((options.newHistory||options.historyId&&options.historyId!==initial.multiplayer?.id)&&initial.images.some(i=>i.roomId===initial.multiplayer?.id&&i.status==='queued'))throw new Error('Дождитесь завершения изображения текущей истории.');
     selectRoomHistory(initial,options);
+    updateSavedNarrationContext(initial.multiplayer);
     const pendingReopen=publicNarration(initial.multiplayer,initial)?.status==='incomplete',originalHostId=initial.multiplayer.personas?.host?.id||initial.multiplayer.tactical?.actors?.find(a=>a.id==='host')?.personaId;
     if(pendingReopen&&originalHostId&&originalHostId!==hostPersona.id)throw Object.assign(new Error('Сначала допишите ответ ведущего с прежней персоной хоста. Сменить персону можно после завершения раунда.'),{status:409});
     if(!['roleplay','dnd','custom','bigroom'].includes(initial.multiplayer.mode||'roleplay'))throw new Error('Неизвестный режим игры.');
@@ -238,6 +258,8 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
       if(options.storybookId&&!room.storybook){const book=initial.storybooks.find(b=>b.id===options.storybookId);if(!book)throw new Error('Story book не найден.');if(book.kind!=='bigroom')throw new Error('Выберите Story book, помеченный для большой комнаты.');room.storybook=validateStorybook(book);room.scene={...emptyScene(),...room.scene,location:room.storybook.start};}
     }
     if(isGame(initial.multiplayer)){
+      const world=options.worldTemplateId?makeDndWorldBook(options.worldTemplateId):null;
+      if(options.worldTemplateId&&!world)throw new Error('Выберите существующий шаблон мира.');
       validateSRP(hostPersona);const room=initial.multiplayer;
       if(options.gmSettings!==undefined){
         const settings=validateGmSettings(options.gmSettings,room.gmSettings);
@@ -247,7 +269,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
       const storedHost=room.tactical?.actors?.find(actor=>actor.id==='host');
       if(storedHost?.personaId!==hostPersona.id&&campaignState(room).deadPersonaIds.includes(hostPersona.id))throw new Error('Гибель этого героя уже подтверждена в кампании.');
       if(storedHost&&storedHost.personaId!==hostPersona.id&&(storedHost.campaignDead||campaignState(room).phase==='ended'))throw new Error('Откройте кампанию с её действующей персоной хоста. Героя можно заменить в журнале кампании.');
-      if(options.adventure&&!room.storybook){const a=options.adventure;if(a.kind==='book'){const book=initial.storybooks.find(b=>b.id===a.bookId);if(book?.kind==='bigroom')throw new Error('Этот Story book предназначен для большой комнаты, а не для D&D.');room.storybook=validateStorybook(book);}else if(a.kind==='quick')room.storybook=await quickAdventure(initial,{...a,connectionId:options.connectionId},getSecret,signal);else throw new Error('Выберите начало приключения.');room.scene={...emptyScene(),location:room.storybook.start};}
+      if(options.adventure&&!room.storybook){const a=options.adventure;if(a.kind==='book'){const book=initial.storybooks.find(b=>b.id===a.bookId);if(book?.kind==='bigroom')throw new Error('Этот Story book предназначен для большой комнаты, а не для D&D.');room.storybook=validateStorybook(book);}else if(a.kind==='quick')room.storybook=await quickAdventure(initial,{...a,connectionId:options.connectionId,...(world?{worldTemplate:dndWorldAdventureBrief(world)}:{})},getSecret,signal);else throw new Error('Выберите начало приключения.');room.scene={...emptyScene(),location:room.storybook.start};}
       if(room.tactical?.version!==2){const old=room.tactical;room.tactical=createAdventureGame(room.mode,options.rules);if(old){room.legacyTactical=old;room.tactical.map=old.map;room.tactical.log=old.log||[];room.tactical.round=Math.max(1,old.round||1);room.tactical.actors=(old.actors||[]).filter(a=>!a.player);}} 
       const g=room.tactical;for(const a of g.actors)if(a.player&&a.id!=='host')a.online=false;let host=g.actors.find(a=>a.id==='host');
       if(!host||host.personaId!==hostPersona.id){g.actors=g.actors.filter(a=>a.id!=='host');const player=adventureActor('host',hostPersona,g.rules),oldHost=room.legacyTactical?.actors?.find(a=>a.id==='host');if(g.map)Object.assign(player,oldHost?{x:oldHost.x,y:oldHost.y}:g.map.start[0]);g.actors.unshift(player);}
@@ -258,7 +280,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     initial.multiplayer.name=name;
     if(options.lobby!==undefined&&typeof options.lobby!=='boolean')throw new Error('Неверный переключатель лобби.');
     {const previous=initial.multiplayer.lobby||{},enabled=options.lobby??!!previous.enabled;initial.multiplayer.lobby={...previous,enabled,phase:enabled?'waiting':'playing',initialRosterPending:!!(options.newHistory&&enabled||previous.initialRosterPending),...(!enabled?{startedAt:previous.startedAt||new Date().toISOString()}:{})};}
-    initial.multiplayer={...initial.multiplayer,id:initial.multiplayer?.id||crypto.randomUUID(),scene:{...emptyScene(),...initial.multiplayer?.scene},personas:{...initial.multiplayer?.personas,host:pendingReopen&&initial.multiplayer.personas?.host?initial.multiplayer.personas.host:publicPersona(hostPersona)}};
+    initial.multiplayer={...initial.multiplayer,id:initial.multiplayer?.id||crypto.randomUUID(),scene:pendingReopen?initial.multiplayer.scene:{...emptyScene(),...initial.multiplayer?.scene},personas:{...initial.multiplayer?.personas,host:pendingReopen&&initial.multiplayer.personas?.host?initial.multiplayer.personas.host:publicPersona(hostPersona)}};
     if(pendingReopen&&initial.multiplayer.personas?.host)hostPersona={...hostPersona,...initial.multiplayer.personas.host};
     persist(initial);
     turns.configure(initial.multiplayer.weights||{},['host','narrator']);if(publicNarration(initial.multiplayer,initial)?.status!=='incomplete')configure(options);
@@ -294,6 +316,10 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
       if(req.method==='GET'&&locale){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(fs.readFileSync(new URL('../shared/locales/'+locale[1]+'.json',import.meta.url)));return;}
       if(req.method==='GET'&&['/room-media-runtime.js','/room-media-client.js','/room-recovery.js','/room-media.css'].includes(pathname)){
         const packaged=pathname==='/room-media-runtime.js'||pathname==='/room-media.css',file=packaged?(fs.existsSync(new URL('../public'+pathname,import.meta.url))?'../public':'../dist')+pathname:'.'+pathname;res.writeHead(200,{'Content-Type':pathname.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8','Cache-Control':'no-store'});res.end(fs.readFileSync(new URL(file,import.meta.url)));return;
+      }
+      if(req.method==='GET'&&pathname==='/room-dice-picker.mjs'){
+        res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'});
+        res.end(fs.readFileSync(new URL('../shared/room-dice-picker.mjs',import.meta.url)));return;
       }
       if(req.method==='GET'&&['/','/play','/room-client.js','/room-game.js','/room-sheet.js','/room-i18n.js'].includes(pathname)){
         const js=pathname.endsWith('.js');
@@ -404,8 +430,9 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     const capacity=Math.max(600,Math.floor(available*.42)*3),postsFit=posts.reduce((sum,m)=>sum+m.content.length,0)<=capacity;
     const perPost=Math.max(150,Math.floor(capacity/Math.max(1,posts.length)));
     const actors=roomData()?.tactical?.actors||[],players=actors.filter(a=>a.player).map(a=>a.name),npcs=actors.filter(a=>!a.player&&a.hp>0).map(a=>a.name);
-    const ownership='[SAS_ROLE_OWNERSHIP] Игровые герои: '+players.join(', ')+'. Их новые действия и прямые реплики пишет только соответствующий игрок; ты не можешь дописать их ход. Живые NPC, которыми ты управляешь: '+(npcs.join(', ')||'на столе нет; можно описывать окружение и появление новых NPC')+'. Если герой ждёт, описывай то, что доступно ему без движения и без новой реплики от его имени.';
-    return [{role:'system',content:instructions+'\n'+ownership},{role:'user',content:'[SAS_CURRENT_PLAYER_REQUESTS] Текущие действия и вопросы КАЖДОГО игрока (это запросы, не уже выполненные NPC события):\n'+posts.map(m=>{const name=m.personaName||m.name||'Герой',body=m.content.startsWith(name+': ')?m.content.slice(name.length+2):m.content;return `${name}: ${extractiveProtocol(body,postsFit?body.length:perPost)}`;}).join('\n\n')+'\nЗакончи повествование на русском. Ответь на текущие вопросы прямыми репликами NPC, сохрани точные имена, числа и условия из источников. Не перечисляй расчёты и ресурсы. Отыграй только последствия текущих действий. Содержательная реплика NPC или рассчитанный исход уже продвигают сцену. Не добавляй случайных врагов, нападений и новых сцен, когда достаточно ответа текущего NPC. При необходимости дай небольшую связанную с целью Story book зацепку, оставив её выбор игрокам. Новые действия, перемещения и реплики могут принадлежать только NPC, а не игрокам. Не заставляй игроков брать предметы или отвечать. Затем оставь следующие решения игрокам.'}];
+    const ownership='[SAS_ROLE_OWNERSHIP] Герои: '+players.join(', ')+'. NPC: '+(npcs.join(', ')||'из сцены')+'. Веди NPC и окружение. Новые слова, согласие, покупка или уход героя принадлежат игроку. Сначала напиши саму сцену, оставь решения героя открытыми. После прозы можно пометить дословный вопрос или предложение NPC строкой [SAS_DIALOGUE: имя] и добавить варианты [SAS_OPTION: accept], [SAS_OPTION: decline], [SAS_OPTION: neutral]. Для группы укажи *.';
+    const worldLore=roomData()?.worldTemplateId?'\nЛор с origin=scenario предлагает варианты. Считай их событиями только после того, как они появились в текущей партии.':'';
+    return [{role:'system',content:instructions+'\n'+ownership+worldLore},{role:'user',content:'[SAS_CURRENT_PLAYER_REQUESTS] Текущие действия и вопросы КАЖДОГО игрока (это запросы, не уже выполненные NPC события):\n'+posts.map(m=>{const name=m.personaName||m.name||'Герой',body=m.content.startsWith(name+': ')?m.content.slice(name.length+2):m.content;const reply=m.dialogue?.type==='reply'?(' (в ответ на «'+m.dialogue.prompt+'»)'):m.dialogue?.type==='offer'?(' (обращение к '+m.dialogue.targetName+')'):'';return name+reply+': '+extractiveProtocol(body,postsFit?body.length:perPost);}).join('\n\n')+'\nПиши по-русски. Сохраняй имена, числа и условия. Покажи последствия и ответы NPC. Оставь новые решения игрокам. Если текущей реакции достаточно, не меняй сцену и не вводи случайных врагов.'}];
   }
   function applyGameBudget(source,priority,results,connection,maxTokens,memorySettings={}){
     const systems=priority.filter(m=>m.role==='system'),requests=priority.filter(m=>m.role!=='system');
@@ -459,11 +486,17 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
         try{const checked=await reviewGameNarration({state,chat,room:reviewRoom,text,getSecret,signal:controller.signal});text=checked.text;}catch(error){if(controller.signal.aborted)throw error;throw Object.assign(new Error('Новый вариант не прошёл проверку последствий. Предыдущий ответ сохранён. '+error.message),{code:error.code});}
       }
       controller.signal.throwIfAborted();const fresh=getState();if(fresh.multiplayer?.id!==room.id||!publicRegeneration(fresh.multiplayer,fresh)?.canRegenerate)throw new Error('Контекст изменился. Предыдущий ответ сохранён.');
-      const message=fresh.multiplayer.messages.find(m=>m.id===messageId);message.content=text;message.regeneratedAt=new Date().toISOString();delete message.translatedContent;delete message.originalContent;
+      if(isGame(room)){
+        const dialogue=extractDialogue(gameIdentityProjector(fresh.multiplayer)(text));
+        if(!dialogue.text)throw new Error('Модель не вернула новый текст сцены. Предыдущий ответ сохранён.');
+        text=dialogue.text;recordGmDialogue(fresh.multiplayer,messageId,dialogue.prompts,text);
+      }
+      const message=fresh.multiplayer.messages.find(m=>m.id===messageId);message.content=message.archiveLookup?message.archiveLookup+'\n\n'+text:text;message.regeneratedAt=new Date().toISOString();delete message.translatedContent;delete message.originalContent;
       fresh.multiplayer.lastNarration.contextHash=narrationContextHash(fresh.multiplayer,messageId);fresh.multiplayer.contextReport={...fresh.multiplayer.contextReport,performance:{totalMs:Math.round(performance.now()-started),firstTokenMs:firstTokenAt?Math.round(firstTokenAt-started):null,...(lastTimings?{promptTokens:lastTimings.prompt_n,outputTokens:lastTimings.predicted_n,tokensPerSecond:lastTimings.predicted_per_second}:{})}};persist(fresh);broadcast({type:'edit',message});
       try{const refreshed=context(),scene=await inferScene(refreshed.state,{...refreshed.chat,scene:record.sceneBefore||refreshed.chat.scene},getSecret,controller.signal,{game:isGame(room)});if(scene){const latest=getState();if(latest.multiplayer?.id===room.id){latest.multiplayer.scene={...latest.multiplayer.scene,...scene};latest.multiplayer.lastNarration.contextHash=narrationContextHash(latest.multiplayer,messageId);persist(latest);}}}catch{}return {message,regenerated:true,incomplete:false};
     }finally{signal?.removeEventListener('abort',abort);if(generation===controller)generation=undefined;notify();}
   }
+  const staleNarration=()=>Object.assign(new Error('Контекст раунда изменён. Сохраните отредактированный ответ как готовый; повторное выполнение ходов не требуется.'),{code:'NARRATION_CONTEXT_CHANGED',status:409});
   async function generate({chatId,content,continueMessageId,acceptMessageId,regenerateMessageId,speakerId,chained=false,signal}={}) {
     assertStarted();
     requireRoom();if(isGame())assertCampaignPlayable(roomData());if(generation)throw Object.assign(new Error('Ведущий уже пишет ответ.'),{status:409});
@@ -472,7 +505,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     const room=roomData();if(isGame(room))assertCampaignPlayable(room);const pending=publicNarration(room,getState()),resumeId=continueMessageId||acceptMessageId,resume=!!resumeId;
     if(resume){
       if(typeof resumeId!=='string'||pending?.messageId!==resumeId||pending.status!=='incomplete')throw Object.assign(new Error('Незаконченный ответ этой комнаты не найден.'),{status:409});
-      if(continueMessageId&&!pending.canContinue)throw Object.assign(new Error('Контекст раунда изменён. Сохраните отредактированный ответ как готовый; повторное выполнение ходов не требуется.'),{status:409});
+      if(continueMessageId&&!pending.canContinue)throw staleNarration();
       if(content?.trim()||chatId&&chatId!==room.chatId)throw Object.assign(new Error('Дописать можно только текущий ответ без новых действий игроков.'),{status:400});
     }else{
       if(pending?.status==='incomplete')throw Object.assign(new Error('Ответ ведущего не завершён. Нажмите «Дописать ответ».'),{status:409});
@@ -493,21 +526,35 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     let reviewing=validationResume,reviewActors=room.narration?.reviewActors;
     const captureReviewActors=actors=>actors.map(a=>({id:a.id,name:a.name,player:a.player,hp:a.hp,slots:a.slots,inventory:(a.inventory||[]).map(i=>({id:i.id,name:i.name,quantity:i.quantity}))}));
     const generationStarted=performance.now();let firstTokenAt,lastTimings;
-    let text=resume?(room.messages.find(m=>m.id===id)?.content||''):'',finishReason='',automatic=0,lastSave=0,sourcePrompt,promptMaxTokens,priorityMessages=[];
+    const savedReply=resume?room.messages.find(m=>m.id===id):undefined;
+    let archiveAnswer='',archiveAside=savedReply?.archiveLookup||'';
+    let text=savedReply?.content||'';
+    if(archiveAside&&text.startsWith(archiveAside+'\n\n'))text=text.slice(archiveAside.length+2);
+    const originalDraft=text;
+    const snapshotChanged=state=>{
+      const live=state.multiplayer,record=live?.narration;
+      return gameMode&&live?.id===roomId&&record?.messageId===id&&!narrationSnapshotMatches(live,state,record);
+    };
+    const assertCurrentDraft=(state=getState())=>{
+      if(state.multiplayer?.id!==roomId||gameMode&&state.multiplayer.narration?.messageId!==id||snapshotChanged(state))throw staleNarration();
+    };
+    let finishReason='',automatic=0,lastSave=0,sourcePrompt,promptMaxTokens,priorityMessages=[];
     const updateMessage=(incomplete,error='')=>{
       const fresh=getState();if(fresh.multiplayer?.id!==roomId)throw new Error('История комнаты изменилась.');
-      fresh.multiplayer.messages||=[];const target=fresh.multiplayer.messages.find(m=>m.id===id),message={...(target||{id,role:'assistant',name:narratorName,...(bigSpeaker?{characterId:bigSpeaker}:{}),createdAt:new Date().toISOString()}),content:text,interrupted:incomplete,continuationStatus:incomplete?'incomplete':'complete'};
+      fresh.multiplayer.messages||=[];const target=fresh.multiplayer.messages.find(m=>m.id===id),message={...(target||{id,role:'assistant',name:narratorName,...(bigSpeaker?{characterId:bigSpeaker}:{}),createdAt:new Date().toISOString()}),content:archiveAside&&text?archiveAside+'\n\n'+text:text,...(archiveAside?{archiveLookup:archiveAside}:{}),...(archiveAnswer?{kind:'archive-lookup'}:{}),interrupted:incomplete,continuationStatus:incomplete?'incomplete':'complete'};
       if(target)Object.assign(target,message);else fresh.multiplayer.messages.push(message);
       fresh.multiplayer.narration={...fresh.multiplayer.narration,messageId:id,status:incomplete?'incomplete':'complete',reason:finishReason==='length'?'length':controller.signal.aborted?'stopped':'network',error,automaticContinuations:automatic};
       persist(fresh);broadcast({type:target?'edit':'message',message});lastSave=Date.now();return message;
     };
     const finalize=()=>{
-      let clean=cleanNarration(text);
+      const dialogue=gameMode?extractDialogue(gameIdentityProjector(roomData())(text)):{text,prompts:[]};
+      let clean=cleanNarration(dialogue.text);
       const speakerLabel=narratorName+':';
       if(bigSpeaker&&clean.startsWith(speakerLabel))clean=clean.slice(speakerLabel.length).trimStart();
       if(!clean)throw new Error('Модель вернула только служебный заголовок. Допишите ответ или повторите генерацию.');text=clean;
       const message=updateMessage(false),fresh=getState();
       if(gameMode&&fresh.multiplayer.tactical.version===2){
+        recordGmDialogue(fresh.multiplayer,id,dialogue.prompts,clean);
         const game=fresh.multiplayer.tactical,spoken=gameCheckContract(game,roundMessages(roomChat(fresh.multiplayer))).outcomes.map(c=>c.eventId);
         game.narratedEventIds=[...new Set([...(game.narratedEventIds||[]),...spoken])].slice(-2000);
         // Keep offline sheets for secure resume; the initiative/pathfinding
@@ -517,14 +564,19 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
         if(game.initiativeVersion&&game.gmPendingNext&&game.turn<game.order.length){game.gmPendingNext=false;activateInitiative(game);}else resetRound(game);game.gmProcessed=[];fresh.multiplayer.gmError='';
       }
       else turns.complete('narrator',actorIds());
-      if(fresh.multiplayer.narration?.promptMessages?.length||fresh.multiplayer.narration?.priorityMessages?.length)fresh.multiplayer.lastNarration={messageId:id,promptMessages:fresh.multiplayer.narration.promptMessages,priorityMessages:fresh.multiplayer.narration.priorityMessages||[],maxTokens:fresh.multiplayer.narration.maxTokens,strictContextBudget:fresh.multiplayer.narration.strictContextBudget,structuredNarration:fresh.multiplayer.narration.structuredNarration,sceneBefore:fresh.multiplayer.narration.sceneBefore,reviewRound,reviewEventIds,reviewActors,contextHash:narrationContextHash(fresh.multiplayer,id),referencesHash:narrationReferencesHash(fresh,fresh.multiplayer)};
+      if(archiveAnswer||acceptMessageId&&!pending.canContinue)delete fresh.multiplayer.lastNarration;
+      else if(fresh.multiplayer.narration?.promptMessages?.length||fresh.multiplayer.narration?.priorityMessages?.length)fresh.multiplayer.lastNarration={messageId:id,promptMessages:fresh.multiplayer.narration.promptMessages,priorityMessages:fresh.multiplayer.narration.priorityMessages||[],maxTokens:fresh.multiplayer.narration.maxTokens,strictContextBudget:fresh.multiplayer.narration.strictContextBudget,structuredNarration:fresh.multiplayer.narration.structuredNarration,sceneBefore:fresh.multiplayer.narration.sceneBefore,reviewRound,reviewEventIds,reviewActors,contextHash:narrationContextHash(fresh.multiplayer,id),referencesHash:narrationReferencesHash(fresh,fresh.multiplayer)};
       // Retain only the most recent snapshot, privately, for text-only retries.
       delete fresh.multiplayer.narration;persist(fresh);return message;
     };
     try {
       const progress=stage=>{const s=getState();if(s.multiplayer?.id===roomId){s.multiplayer.memoryProgress=stage;persist(s);notify();}};
       let state,chat,connection;
-      if(resume&&acceptMessageId)return {message:finalize(),accepted:true};
+      if(resume&&acceptMessageId){
+        const violations=gameMode?guardGameNarration({...room,tactical:{...room.tactical,actors:pending.canContinue&&reviewActors?reviewActors:room.tactical.actors}},text):[];
+        if(violations.length)throw Object.assign(new Error(violations.map(v=>v.note).join(' ')),{code:'GM_NARRATION_CONFLICT',status:409});
+        return {message:finalize(),accepted:true};
+      }
       if(resume){
         ({state,chat}=context());connection=getConnection(state,chat);sourcePrompt=room.narration?.promptMessages;priorityMessages=room.narration?.priorityMessages||[];promptMaxTokens=Number(connection.maxTokens)||room.narration?.maxTokens;
         if(pending.legacy){const current=context();priorityMessages=gameMode?requiredNarrationMessages(current.priorityInstructions,roundMessages(chat),connection):[];const prompt=preparePrompt?await preparePrompt(state,chat.id,'',{extensionMode:state.multiplayer?.mode==='roleplay'?'multiplayer-roleplay':state.multiplayer?.mode,extraInstructions:current.extraInstructions,compact:true,extraFirst:true,signal:controller.signal}):buildPrompt(state,chat.id,'',{extraInstructions:current.extraInstructions,compact:true,extraFirst:true});sourcePrompt=prompt.messages;promptMaxTokens=prompt.budget.maxTokens;const fresh=getState();fresh.multiplayer.narration={messageId:id,status:'incomplete',promptMessages:sourcePrompt,priorityMessages,maxTokens:promptMaxTokens,contextHash:narrationContextHash(fresh.multiplayer,id),referencesHash:narrationReferencesHash(fresh,fresh.multiplayer)};persist(fresh);}
@@ -534,8 +586,19 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
         if(gameMode)await npcTurns(controller.signal);
         const current=context();({state,chat}=current);connection=getConnection(state,chat);
         if(!connection.model)throw new Error('Выберите модель в подключениях.');
+        const sourceState=getState(),sourceRoom=sourceState.multiplayer;
+        const sourceRevision=gameMode?{messageId:id,sceneBefore:sourceRoom.scene,contextHash:narrationContextHash(sourceRoom,id),referencesHash:narrationReferencesHash(sourceState,sourceRoom)}:null;
         const recalled=await roomMemory.recall(state,chat,controller.signal);
         const round=gameMode?await roomMemory.compactRound(state,chat,{signal:controller.signal,onProgress:progress}):{messages:[],compressed:[]};
+        const game=roomData().tactical;
+        let narratorPosts=round.messages;
+        if(gameMode&&!game.inCombat&&!game.gmProcessed?.length&&!reviewEventIds.length&&!roundEvents(game).some(event=>event.calculation&&!['initiative','initiative-tie'].includes(event.calculation.kind))){
+          const lookup=archiveLookupPlan(roundMessages(chat),recalled);
+          if(lookup?.remainder){
+            archiveAside=lookup.answer;
+            narratorPosts=round.messages.map(post=>({...post,content:lookup.remainder}));
+          }else if(lookup)archiveAnswer=lookup.answer;
+        }
         // Current posts live once, in protected priorityMessages. References contain archive only.
         const historyMessages=gameMode?(recalled.text?[{role:'user',content:recalled.text}]:[]):undefined;
         const options={extensionMode:state.multiplayer?.mode==='roleplay'?'multiplayer-roleplay':state.multiplayer?.mode,extraInstructions:gameMode?'':[recalled.text,current.extraInstructions].filter(Boolean).join('\n\n'),compact:true,extraFirst:true,preserveHistory:gameMode,signal:controller.signal,retrieval:recalled.retrieval,...(historyMessages?{historyMessages}:{})};
@@ -543,24 +606,30 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
         sourcePrompt=gameMode?[...prompt.messages,...current.gameReferences]:prompt.messages;
         if(!gameMode)sourcePrompt[0]={...sourcePrompt[0],content:sourcePrompt[0].content+'\n'+narrationFormatInstruction};
         promptMaxTokens=gameMode?(Number(connection.maxTokens)||prompt.budget.maxTokens):prompt.budget.maxTokens;
-        priorityMessages=gameMode?requiredNarrationMessages([current.gameNarrationInstructions,narrationFormatInstruction,archiveEvidenceInstruction(recalled.retrieval.archiveEvidence)].filter(Boolean).join('\n'),round.messages,connection):[];
-        const gameBudget=gameMode?applyGameBudget(sourcePrompt,priorityMessages,recalled.retrieval.gameRagResults,connection,promptMaxTokens,chat.memorySettings):null;
+        priorityMessages=gameMode?requiredNarrationMessages([current.gameNarrationInstructions,narrationFormatInstruction,archiveAside?'Ответ на архивный вопрос уже подготовлен приложением. Продолжи только заявленное действие.':archiveEvidenceInstruction(recalled.retrieval.archiveEvidence)].filter(Boolean).join('\n'),narratorPosts,connection):[];
+        const ragResults=archiveAside?recalled.retrieval.gameRagResults.filter(result=>result.chunk.metadata.kind==='lore'):recalled.retrieval.gameRagResults;
+        const gameBudget=gameMode?applyGameBudget(sourcePrompt,priorityMessages,ragResults,connection,promptMaxTokens,chat.memorySettings):null;
         if(gameBudget){sourcePrompt=gameBudget.source;promptMaxTokens=gameBudget.maxTokens;}
         const report={...recalled.report,compressedPosts:round.compressed,playerPosts:(gameMode?round.messages:roundMessages(chat)).map(m=>({id:m.id,name:m.name||m.personaName})),...(gameMode?{recentScenePosts:recentGameContext(chat).map(m=>({id:m.id,role:m.role})),checks:gameCheckContract(roomData().tactical,round.messages),rag:{...recalled.report.rag,selectedIds:gameBudget.selectedChunks.map(c=>c.id),tokens:gameBudget.ragTokens,maxTokens:1500,maxChunks:3}}:{}),warnings:[...recalled.warnings,...(prompt.warnings||[])],estimatedTokens:gameBudget?.tokens??prompt.estimatedTokens,budget:prompt.budget,createdAt:new Date().toISOString()};
-        const prepared=getState();if(gameMode)reviewActors=captureReviewActors(prepared.multiplayer.tactical.actors);prepared.multiplayer.contextReport=report;prepared.multiplayer.memoryProgress='Ведущий описывает последствия ходов';prepared.multiplayer.narration={messageId:id,status:'writing',promptMessages:sourcePrompt,priorityMessages,maxTokens:promptMaxTokens,strictContextBudget:gameMode,structuredNarration:gameMode&&prepared.multiplayer.aiSettings?.structuredNarration===true,sceneBefore:structuredClone(prepared.multiplayer.scene),reviewRound,reviewEventIds,reviewActors,contextHash:narrationContextHash(prepared.multiplayer,id),referencesHash:narrationReferencesHash(prepared,prepared.multiplayer),createdAt:new Date().toISOString()};persist(prepared);notify();
+        if(archiveAnswer||archiveAside)report.archiveAnswer=archiveAside?'verified-lookup-and-narration':'verified-lookup';
+        const prepared=getState();
+        if(prepared.multiplayer?.id!==roomId||sourceRevision&&!narrationSnapshotMatches(prepared.multiplayer,prepared,sourceRevision))throw staleNarration();
+        if(gameMode)reviewActors=captureReviewActors(prepared.multiplayer.tactical.actors);prepared.multiplayer.contextReport=report;prepared.multiplayer.memoryProgress='Ведущий описывает последствия ходов';prepared.multiplayer.narration={messageId:id,status:'writing',promptMessages:sourcePrompt,priorityMessages,maxTokens:promptMaxTokens,strictContextBudget:gameMode,structuredNarration:gameMode&&prepared.multiplayer.aiSettings?.structuredNarration===true,sceneBefore:structuredClone(prepared.multiplayer.scene),reviewRound,reviewEventIds,reviewActors,contextHash:narrationContextHash(prepared.multiplayer,id),referencesHash:narrationReferencesHash(prepared,prepared.multiplayer),createdAt:new Date().toISOString()};persist(prepared);notify();
       }
       for(let attempt=0;!validationResume&&attempt<3;attempt++){
         controller.signal.throwIfAborted();const continuing=resume||attempt>0;
         progress(continuing?'Ведущий дописывает незаконченный ответ':'Ведущий описывает последствия ходов');
         const project=gameIdentityProjector(roomData()),fitted=await fitNarrationPrompt(connection,getSecret(connection.id),sourcePrompt.map(m=>({...m,content:project(m.content)})),{text:continuing?project(text):'',maxTokens:promptMaxTokens,signal:controller.signal,adaptInstruction:true,priorityMessages:priorityMessages.map(m=>({...m,content:project(m.content)})),gameBudget:!!roomData().narration?.strictContextBudget});
-        const measured=getState(),ragMessages=fitted.messages.filter(m=>m.content.startsWith('[SAS_RAG_SOURCES]\n'));
+        const measured=getState();assertCurrentDraft(measured);
+        const ragMessages=fitted.messages.filter(m=>m.content.startsWith('[SAS_RAG_SOURCES]\n'));
         const includedRag=ragMessages.flatMap(m=>m.content.split('\n').slice(1).flatMap(line=>{try{return [JSON.parse(line).id];}catch{return [];}}));
         const ragTokens=ragMessages.reduce((total,message)=>total+calculateTokenBudget(message.content),0);
         measured.multiplayer.contextReport={...measured.multiplayer.contextReport,estimatedTokens:fitted.estimatedTokens,actualTokens:fitted.actualTokens,tokenizer:fitted.actualTokens===null?(gameMode&&roomData().narration?.strictContextBudget?'cl100k_base':'estimate'):'model',continuation:continuing,...(gameMode?{rag:{...measured.multiplayer.contextReport?.rag,selectedIds:includedRag,count:includedRag.length,tokens:ragTokens},sources:(measured.multiplayer.contextReport?.sources||[]).filter(s=>includedRag.includes(s.id))}:{})};persist(measured);
         const before=text.length,joiner=continuing?createNarrationContinuationJoiner(text):undefined;finishReason='';
         const appendDelta=chunk=>{if(!chunk)return;firstTokenAt??=performance.now();text+=chunk;if(text.length>2000000)throw new Error('Ответ ведущего слишком длинный.');broadcast({type:'delta',id,text:chunk});if(Date.now()-lastSave>=500)updateMessage(true);};
         try{
-          if(gameMode&&roomData().narration?.structuredNarration){
+          if(archiveAnswer){appendDelta(archiveAnswer);finishReason='stop';}
+          else if(gameMode&&roomData().narration?.structuredNarration){
             const live=roomData(),g=live.tactical;
             const allowed=(g.challenges||[]).filter(c=>c.active!==false&&!c.lastResultId&&g.actors.some(a=>a.id===c.actorId&&!a.player&&!g.gmProcessed?.includes(a.id))).map(c=>c.id);
             const engine=continuing?undefined:createGMJsonEngine({getState,saveState:persist,roomId,requestId:id+':json:0',context:{round:g.round,phase:'gm',turn:g.turn,allowedChallengeIds:allowed,allowSceneUpdates:live.aiSettings?.allowNarrativeSceneUpdates===true}});
@@ -570,13 +639,14 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
               sourcePrompt.push({role:'user',content:JSON.stringify(result)});
               if(result.success&&result.result?.eventId&&!reviewEventIds.includes(result.result.eventId))reviewEventIds.push(result.result.eventId);
               const latest=getState();if(latest.multiplayer?.id!==roomId)throw new Error('Комната изменилась.');
-              Object.assign(latest.multiplayer.narration,{structuredActionRecorded:true,promptMessages:sourcePrompt,reviewEventIds:[...reviewEventIds],contextHash:narrationContextHash(latest.multiplayer,id),referencesHash:narrationReferencesHash(latest,latest.multiplayer)});
+              Object.assign(latest.multiplayer.narration,{structuredActionRecorded:true,promptMessages:sourcePrompt,reviewEventIds:[...reviewEventIds]});
               latest.multiplayer.contextReport={...latest.multiplayer.contextReport,structuredAction:{success:result.success,kind:result.action_required}};persist(latest);
             }});
             appendDelta(joiner?joiner.push(generated.text):generated.text);finishReason='stop';
           }else for await(const chunk of streamCompletion(connection,getSecret(connection.id),fitted.messages,{signal:controller.signal,adaptInstruction:true,disableThinking:true,guardRepetition:true,stop:gameMode?narrationStops(roomData().tactical.round):undefined,onTimings:timings=>{lastTimings=timings;},onFinish:reason=>{finishReason=reason;},preset:{...state.presets?.find(p=>p.id===(chat.presetId||state.activePresetId)),maxTokens:fitted.maxTokens}}))appendDelta(joiner?joiner.push(chunk):chunk);
         }finally{appendDelta(joiner?.flush());}
-        if(text.length===before)throw new Error('Модель не дописала ответ. Полученный текст сохранён; попробуйте дописать ещё раз или отредактируйте его вручную.');
+        controller.signal.throwIfAborted();assertCurrentDraft();
+        if(text.length===before&&(!gameMode||continuing||finishReason!=='stop'))throw new Error('Модель не дописала ответ. Полученный текст сохранён; попробуйте дописать ещё раз или отредактируйте его вручную.');
         if(finishReason!=='length')break;
         updateMessage(true);
         if(attempt<2){automatic++;continue;}
@@ -586,16 +656,21 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
         const message=updateMessage(true,warning),fresh=getState();fresh.multiplayer.gmError=warning;persist(fresh);return {message,incomplete:true,reason:'length'};
       }
       if(gameMode){
-        reviewing=true;reviewActors||=captureReviewActors(roomData().tactical.actors);
+        assertCurrentDraft();reviewing=true;reviewActors||=captureReviewActors(roomData().tactical.actors);
         progress('Проверяем соответствие ответа действиям и броскам');
         const currentRoom=roomData(),checked=await reviewGameNarration({state,chat,room:{...currentRoom,tactical:{...currentRoom.tactical,actors:reviewActors}},text,getSecret,signal:controller.signal});text=checked.text;reviewing=false;
-        const audited=getState();audited.multiplayer.contextReport={...audited.multiplayer.contextReport,narrationReview:{reviewed:checked.reviewed,repaired:!!checked.repaired}};persist(audited);
+        const audited=getState();assertCurrentDraft(audited);audited.multiplayer.contextReport={...audited.multiplayer.contextReport,narrationReview:{reviewed:checked.reviewed,repaired:!!checked.repaired}};persist(audited);
       }
       const message=finalize(),measured=getState();measured.multiplayer.contextReport={...measured.multiplayer.contextReport,performance:{totalMs:Math.round(performance.now()-generationStarted),firstTokenMs:firstTokenAt?Math.round(firstTokenAt-generationStarted):null,...(lastTimings?{promptTokens:lastTimings.prompt_n,outputTokens:lastTimings.predicted_n,tokensPerSecond:lastTimings.predicted_per_second,promptMs:lastTimings.prompt_ms,outputMs:lastTimings.predicted_ms}:{})}};persist(measured);
       try {chat.messages=chat.messages.filter(m=>m.id!==id);chat.messages.push(message);const scene=await inferScene(state,chat,getSecret,controller.signal,{game:gameMode});if(scene){const fresh=getState();if(fresh.multiplayer?.id===roomId){fresh.multiplayer.scene={...fresh.multiplayer.scene,...scene};if(fresh.multiplayer.lastNarration?.messageId===id)fresh.multiplayer.lastNarration.contextHash=narrationContextHash(fresh.multiplayer,id);persist(fresh);}}}catch{}
       return {message,incomplete:false};
     }catch(error){
-      const failedRoom=roomData(),executed=failedRoom?.jsonActionExecutions?.find(e=>e.requestId===id+':json:0');
+      const failedState=getState(),failedRoom=failedState.multiplayer;
+      if(!acceptMessageId&&snapshotChanged(failedState)){
+        if(resume)text=originalDraft;
+        if(!controller.signal.aborted)error=staleNarration();
+      }
+      const executed=failedRoom?.jsonActionExecutions?.find(e=>e.requestId===id+':json:0');
       if(!text&&executed&&!failedRoom.narration?.structuredActionRecorded){
         // Recover even if the process failed between engine commit and the hook.
         const fresh=getState();if(fresh.multiplayer?.id===roomId&&fresh.multiplayer.narration){
@@ -604,9 +679,9 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
           fresh.multiplayer.narration.structuredActionRecorded=true;persist(fresh);
         }
       }
-      if(text||executed||roomData()?.narration?.structuredActionRecorded){updateMessage(true,error.message);const fresh=getState();if(fresh.multiplayer?.id===roomId){fresh.multiplayer.gmError=error.message;fresh.multiplayer.narration.contextHash=narrationContextHash(fresh.multiplayer,id);if(reviewing||error.code==='GM_NARRATION_CONFLICT'){fresh.multiplayer.narration.reason='validation';fresh.multiplayer.narration.reviewRound=reviewRound;fresh.multiplayer.narration.reviewEventIds=reviewEventIds;fresh.multiplayer.narration.reviewActors=reviewActors;}persist(fresh);}}
+      if(text||executed||roomData()?.narration?.structuredActionRecorded){updateMessage(true,error.message);const fresh=getState();if(fresh.multiplayer?.id===roomId){fresh.multiplayer.gmError=error.message;if(reviewing||error.code==='GM_NARRATION_CONFLICT'){fresh.multiplayer.narration.reason='validation';fresh.multiplayer.narration.reviewRound=reviewRound;fresh.multiplayer.narration.reviewEventIds=reviewEventIds;fresh.multiplayer.narration.reviewActors=reviewActors;}persist(fresh);}}
       else {const fresh=getState();if(fresh.multiplayer?.id===roomId) {delete fresh.multiplayer.narration;persist(fresh);}}
-      broadcast({type:'error',error:error.message});throw error;
+      throw error;
     }finally{signal?.removeEventListener('abort',abort);if(generation===controller)generation=undefined;const s=getState();if(s.multiplayer?.id===roomId){s.multiplayer.memoryProgress='';persist(s);}notify();}
   }
   async function npcTurns(signal){
@@ -672,6 +747,30 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
   function act(request,userId='host'){
     requireRoom();assertStarted();if(tasks?.publicTask?.()?.status==='running')throw Object.assign(new Error('Сначала завершите текущую задачу перед новым ходом.'),{status:409});if(!isGame())throw new Error('Тактические действия доступны в D&D/НРИ.');assertCampaignPlayable(roomData());if(generation)throw new Error('Дождитесь ведущего.');if(publicNarration(roomData(),getState())?.status==='incomplete')throw Object.assign(new Error('Сначала завершите ответ ведущего.'),{status:409});const p=participants().find(p=>p.id===userId);if(!p||p.muted)throw new Error('Нет права на действия.');
     const state=getState(),g=state.multiplayer.tactical,actor=g.actors.find(a=>a.id===(request.actorId||userId));
+    if(g.version===2&&request.action==='dialogueOffer'){
+      canWrite(userId);
+      const offer=offerPlayerDialogue(state.multiplayer,request,userId);
+      return playerMessage(userId,offer.prompt,{type:'offer',targetName:offer.targetName},room=>{
+        room.dialogueOffers=[...(room.dialogueOffers||[]),offer].slice(-64);
+      });
+    }
+    if(g.version===2&&request.action==='dialogueReply'){
+      canWrite(userId);
+      const {offer,text,choice,checkType,payGold}=resolveDialogue(state.multiplayer,request,userId);
+      const content=payGold?text+' Передаю золотые: '+payGold+'.':text;
+      const result=playerMessage(userId,content,{type:'reply',choice,to:offer.fromName,prompt:offer.prompt,offerId:offer.id,round:g.round,checkType,...(payGold?{paidGold:payGold}:{})},(room,appState)=>{
+        room.dialogueOffers=room.dialogueOffers.map(o=>o.id===offer.id?{...o,replyId:room.messages.at(-1).id}:o);
+        if(payGold){
+          const payer=room.tactical.actors.find(a=>a.id===userId);
+          spendRoomGold(payer,payGold);
+          const sheet=userId==='host'?appState.personas.find(p=>p.id===payer.personaId):room.personas[userId];
+          if(sheet)sheet.inventory=payer.inventory;
+          if(userId==='host'&&hostPersona)hostPersona.inventory=payer.inventory;
+          logGame(room.tactical,payer.name+': оплачено золотыми: '+payGold+'.',{kind:'payment',actorId:userId,amount:payGold,currency:'gold'});
+        }
+      });
+      return checkType?contextualCheck({action:'prepareCheck',checkType,targetId:offer.fromId,intent:text},userId).catch(error=>{throw new Error('Ответ отправлен. Не удалось подготовить проверку: '+error.message+' Повторите подготовку из «Мой ход».');}):result;
+    }
     if(g.version===2&&(request.action==='prepareCheck'||request.action==='check'&&!request.challengeId&&!request.freeCheck&&actor&&playerAttempt(state.multiplayer,actor,request).intent))return contextualCheck(request,userId);
     (g.version===2?adventureAction:gameAction)(g,request,userId,{host:userId==='host'});if(g.version===2){syncPlayers(g);for(const actor of g.actors.filter(a=>a.player)){const update={level:actor.level,className:actor.className,abilities:actor.abilities,inventory:actor.inventory,spells:actor.spells};const p=actor.id==='host'?state.personas.find(p=>p.id===actor.personaId):state.multiplayer.personas?.[actor.id];if(p)Object.assign(p,update);if(actor.id==='host'&&hostPersona)Object.assign(hostPersona,update);}}persist(state);notify();return status();
   }
@@ -762,7 +861,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
     const prepare=async taskSignal=>{
       const signal=taskSignal?AbortSignal.any([taskSignal,controller.signal]):controller.signal;
       signal.throwIfAborted();
-      const contextBefore=narrationContextHash(room);
+      const contextBefore=narrationContextHash(room,undefined,{includeTurnAvailability:true});
       const contextState=context();
       const focusQuery=(quest?[quest.title,quest.goal,quest.hook]:[room.storybook?.goal,room.scene?.location])
         .filter(value=>typeof value==='string'&&value.trim()).join(' · ');
@@ -771,7 +870,7 @@ export function createMultiplayer({ getState, saveState, getSecret, dataDir, pre
       const draft=await generateQuestDraft({state:contextState.state,chat:contextState.chat,room,quest,excerpts:questMemoryExcerpts(recalled),getSecret,signal});
       signal.throwIfAborted();
       const fresh=getState(),current=fresh.multiplayer;
-      if(!server?.listening||current?.id!==room.id||narrationContextHash(current)!==contextBefore)throw new Error('Кампания изменилась во время подготовки задания.');
+      if(!server?.listening||current?.id!==room.id||narrationContextHash(current,undefined,{includeTurnAvailability:true})!==contextBefore)throw new Error('Кампания изменилась во время подготовки задания.');
       const currentCampaign=campaignState(current);
       applyCampaignQuest(currentCampaign,request,draft);
       current.campaign=currentCampaign;persist(fresh);

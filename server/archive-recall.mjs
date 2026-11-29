@@ -89,7 +89,8 @@ function evidenceWeight({metadata,content}) {
   return /[?？]|напомни|вспомни|спрашивает|\b(?:remind|remember)\b/iu.test(content) ? .42 : .75;
 }
 function chunkTerms(chunk) {
-  return new Set(searchTerms([chunk.metadata.name, chunk.content].filter(Boolean).join(' ')));
+  const keys=chunk.metadata.kind==='lore'?chunk.metadata.tags||[]:[];
+  return new Set(searchTerms([chunk.metadata.name,...keys,chunk.content].filter(Boolean).join(' ')));
 }
 function normalizedCosine(left, right) {
   const leftScale = Math.max(...left.map(Math.abs)), rightScale = Math.max(...right.map(Math.abs));

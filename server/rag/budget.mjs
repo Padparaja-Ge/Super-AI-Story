@@ -7,6 +7,7 @@ export function formatRagChunk(chunk) {
     return JSON.stringify({ id: chunk.id, source: chunk.metadata.source, type: chunk.metadata.type,
         ...(chunk.metadata.name ? { name: chunk.metadata.name } : {}),
         ...(chunk.metadata.kind ? { kind: chunk.metadata.kind } : {}),
+        ...(chunk.metadata.origin ? { origin: chunk.metadata.origin } : {}),
         ...(chunk.metadata.evidenceStatus ? { status: chunk.metadata.evidenceStatus, turn: chunk.metadata.index === undefined ? undefined : chunk.metadata.index + 1,
             messageId: chunk.metadata.messageId, conflict: chunk.metadata.evidenceConflict === true } : {}),
         content: chunk.content });

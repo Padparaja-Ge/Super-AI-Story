@@ -109,6 +109,7 @@ export async function startWebServer({port,host,dataDir=defaultDataDir,mode='ful
     }catch(error){res.status(503).json({error:error.message});}
   });
   app.use(express.static(frontendDir,{index:false}));
+  app.use(['/assets','/brand','/dnd-visuals','/fanfic-templates','/room-media-runtime.js','/room-media.css'], (_req,res)=>res.sendStatus(404));
   app.get('/{*path}',(req,res)=>res.sendFile('index.html',{root:frontendDir}));
   onProgress(75,'Открываем локальный интерфейс');
   try{server=await listen(host,port);port=server.address().port;onProgress(85,'Сервер готов');}catch(error){clearInterval(heartbeat);await lease(leaseOrigin,true).catch(()=>{});await ownedCore?.close();throw error;}
